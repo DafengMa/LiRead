@@ -89,9 +89,7 @@ class TtsController(context: Context) {
         private set
 
     private val listener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {
-            main.post { piece?.let { startTicker(it) } }
-        }
+        override fun onStart(utteranceId: String?) = Unit
 
         /**
          * API 26+ 的高精度回调：引擎会告诉我们在第几个字开始发声，
@@ -215,10 +213,8 @@ class TtsController(context: Context) {
         }
         val next = pieces[cursor]
         val id = "liread_$cursor"
-        // 先记下当前句子，onStart 回调到来时按它开始逐字高亮
-        piece = next
-        spokenChars = 0
-        lastRangeEnd = -1
+        // 立刻把高亮打到第一个字上，不依赖引擎是否回调 onStart
+        startTicker(next)
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume)
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
