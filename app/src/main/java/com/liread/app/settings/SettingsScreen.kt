@@ -1,5 +1,8 @@
 package com.liread.app.settings
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liread.app.data.DownloadSite
 import com.liread.app.data.SitesStore
 import com.liread.app.ui.LiReadGreen
@@ -58,6 +63,7 @@ fun SettingsScreen(
     var sites by remember { mutableStateOf(SitesStore.load(context)) }
     var editing by remember { mutableStateOf<DownloadSite?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var feedbackOpen by remember { mutableStateOf(false) }
 
     fun persist(next: List<DownloadSite>) {
         sites = next
@@ -149,8 +155,28 @@ fun SettingsScreen(
             }
 
             item {
+                Spacer(Modifier.height(12.dp))
+                SectionTitle("意见反馈")
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = LiReadGreen.copy(alpha = 0.10f)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clickable { feedbackOpen = true }
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("写下你的建议或遇到的问题", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "可以直接提交到开发者的 GitHub 仓库，也可以复制后通过微信 / 邮件发给我们；会附带机型和版本信息，方便定位问题。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item {
                 SectionTitle("关于")
-                InfoCard(title = "LiRead", body = "版本 1.1 · 支持 TXT / EPUB / PDF / Markdown / HTML，内置 OCR 与语音朗读。")
+                InfoCard(title = "LiRead", body = "版本 ${appVersion()} · 支持 TXT / EPUB / PDF / Markdown / HTML，内置 OCR 与语音朗读。")
             }
         }
     }
@@ -173,6 +199,78 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (feedbackOpen) {
+        FeedbackDialog(onDismiss = { feedbackOpen = false })
+    }
+}
+
+/** 反馈里附带的设备信息，方便定位问题 */
+private fun deviceSummary(): String = buildString {
+    append("机型：").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
+    append("系统：Android ").append(Build.VERSION.RELEASE).append("（API ").append(Build.VERSION.SDK_INT).append("）\n")
+    append("App：LiRead ").append(APP_VERSION)
+}
+
+private const val APP_VERSION = "1.2"
+
+private fun appVersion(): String = APP_VERSION
+
+@Composable
+private fun FeedbackDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var content by remember { mutableStateOf("") }
+    val summary = remember { deviceSummary() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("意见反馈") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                    placeholder = { Text("例如：导入 PDF 后翻页会卡一下……", fontSize = 14.sp) },
+                    label = { Text("你的意见或问题") }
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(summary, fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                Row {
+                    TextButton(onClick = {
+                        val clip = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clip?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("LiRead 反馈", "$content\n\n---\n$summary")
+                        )
+                        onDismiss()
+                    }) { Text("复制") }
+                    TextButton(onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "LiRead 意见反馈")
+                            putExtra(Intent.EXTRA_TEXT, "$content\n\n---\n$summary")
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(intent, "发送反馈")) }
+                        onDismiss()
+                    }) { Text("发到其它 App") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = content.isNotBlank(),
+                onClick = {
+                    val title = Uri.encode("LiRead 反馈：" + content.take(24))
+                    val body = Uri.encode("$content\n\n---\n$summary")
+                    val url = "https://github.com/DafengMa/LiRead/issues/new?title=$title&body=$body"
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    onDismiss()
+                }
+            ) { Text("提交到 GitHub", color = LiReadGreen) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
 }
 
 @Composable

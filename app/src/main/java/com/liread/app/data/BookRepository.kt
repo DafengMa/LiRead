@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.liread.app.format.BookParserFactory
 import com.liread.app.format.Chapter
+import com.liread.app.format.CoverExtractor
 import com.liread.app.format.PdfOcrConverter
 import com.liread.app.format.TextToPdfWriter
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,7 @@ class BookRepository(
 
     private suspend fun registerFile(local: File, ext: String, fallbackTitle: String): Book {
         val parsed = BookParserFactory.parse(context, local, fallbackTitle)
+        prepareCover(local, ext)
         val textDir = File(context.filesDir, "texts").apply { mkdirs() }
         val textFile = File(textDir, local.name + ".txt")
         textFile.writeText(parsed.text)
@@ -111,6 +113,22 @@ class BookRepository(
             lastReadAt = System.currentTimeMillis()
         )
         return book.copy(id = bookDao.insert(book))
+    }
+
+    /** 给 PDF 生成首屏封面（书库列表用），失败不影响导入 */
+    private fun prepareCover(local: File, ext: String) {
+        if (ext != "pdf") return
+        val cover = CoverExtractor.coverFile(context, local.absolutePath)
+        if (cover.exists() && cover.length() > 0) return
+        CoverExtractor.pdfCover(context, local, cover)
+    }
+
+    /** 老版本导入的书没有封面：进书库时补生成一次 */
+    suspend fun ensureCover(book: Book): Boolean = withContext(Dispatchers.IO) {
+        if (book.format != "pdf") return@withContext false
+        val cover = CoverExtractor.coverFile(context, book.filePath)
+        if (cover.exists() && cover.length() > 0) return@withContext false
+        CoverExtractor.pdfCover(context, File(book.filePath), cover)
     }
 
     /** 把一本书反向导出成 PDF（EPUB/TXT 等 → PDF），并作为新书入库 */
@@ -137,7 +155,9 @@ class BookRepository(
                 chaptersJson = book.chaptersJson,
                 lastReadAt = System.currentTimeMillis()
             )
-            newBook.copy(id = bookDao.insert(newBook))
+            val saved = newBook.copy(id = bookDao.insert(newBook))
+            CoverExtractor.pdfCover(context, pdf, CoverExtractor.coverFile(context, pdf.absolutePath))
+            saved
         }
 
     suspend fun loadText(book: Book): String = withContext(Dispatchers.IO) {
@@ -153,7 +173,7 @@ class BookRepository(
             val source = File(book.filePath)
             if (!source.exists()) throw IllegalStateException("找不到原 PDF 文件")
             val targetDir = File(context.filesDir, "books").apply { mkdirs() }
-            val targetTitle = "${book.title}（OCR）"
+            val targetTitle = "${book.title}（OCR 文字版）"
 
             val epub = PdfOcrConverter.convert(context, source, targetTitle, targetDir, onProgress)
             val parsed = BookParserFactory.parse(context, epub, targetTitle)
@@ -172,7 +192,10 @@ class BookRepository(
                 chaptersJson = ChaptersCodec.encode(parsed.chapters),
                 lastReadAt = System.currentTimeMillis()
             )
-            newBook.copy(id = bookDao.insert(newBook))
+            val saved = newBook.copy(id = bookDao.insert(newBook))
+            // OCR 出来的 EPUB 沿用原 PDF 的封面，书库里一眼能认出是同一本书
+            CoverExtractor.copyCover(context, book.filePath, epub.absolutePath)
+            saved
         }
 
     suspend fun saveProgress(bookId: Long, offset: Int, progress: Float) = withContext(Dispatchers.IO) {

@@ -1,9 +1,11 @@
 package com.liread.app.library
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -45,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liread.app.data.Book
 import com.liread.app.data.Graph
+import com.liread.app.format.CoverExtractor
 import com.liread.app.ui.LiReadGreen
 import com.liread.app.ui.LiReadGreenLight
 import kotlinx.coroutines.CancellationException
@@ -83,6 +89,16 @@ fun LibraryScreen(
     val books by Graph.repo.observeBooks().collectAsState(initial = emptyList())
     var importing by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Book?>(null) }
+    var coverTick by remember { mutableStateOf(0) }
+
+    // 老版本导入的 PDF 补生成封面（生成完刷新一次列表里的缩略图）
+    LaunchedEffect(books) {
+        var generated = false
+        books.filter { it.format == "pdf" }.forEach { book ->
+            if (Graph.repo.ensureCover(book)) generated = true
+        }
+        if (generated) coverTick++
+    }
 
     // 长按书籍弹出的操作面板 / OCR 转换进度
     var actionBook by remember { mutableStateOf<Book?>(null) }
@@ -100,7 +116,18 @@ fun LibraryScreen(
         var ok = 0
         uris.forEach { uri ->
             val result = runCatching { Graph.repo.importFromUri(uri) }
-            if (result.isSuccess) ok++ else {
+            val book = result.getOrNull()
+            if (book != null) {
+                ok++
+                // 扫描版 PDF 没有文字层，导入后立刻说清楚，别让人以为坏了
+                if (book.format == "pdf" && book.totalLength < 50) {
+                    Toast.makeText(
+                        context,
+                        "《${book.title}》是扫描版 PDF（没有文字层），已按 PDF 原样导入；需要阅读文字时可在书库长按它 → 转为 EPUB（OCR）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
                 Toast.makeText(context, "导入失败：${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
             }
         }
@@ -120,7 +147,7 @@ fun LibraryScreen(
                     donePages = done
                     totalPages = total
                 }
-                Toast.makeText(context, "OCR 完成，已生成 EPUB 版本，可在书库中查看", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "OCR 完成，书库新增一本「（OCR 文字版）」，原 PDF 保留不变", Toast.LENGTH_LONG).show()
             } catch (e: CancellationException) {
                 Toast.makeText(context, "已取消转换", Toast.LENGTH_SHORT).show()
                 throw e
@@ -221,6 +248,7 @@ fun LibraryScreen(
                     items(books, key = { it.id }) { book ->
                         BookRow(
                             book = book,
+                            coverTick = coverTick,
                             onClick = { onOpenBook(book.id) },
                             onLongClick = { actionBook = book }
                         )
@@ -490,7 +518,13 @@ private fun EmptyLibrary() {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun BookRow(book: Book, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun BookRow(book: Book, coverTick: Int, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val context = LocalContext.current
+    // PDF 用原书首屏当封面，其它格式用首字渐变块
+    val coverBitmap = remember(book.id, book.filePath, coverTick) {
+        val file = CoverExtractor.coverFile(context, book.filePath)
+        if (file.exists() && file.length() > 0) BitmapFactory.decodeFile(file.absolutePath) else null
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -507,12 +541,21 @@ private fun BookRow(book: Book, onClick: () -> Unit, onLongClick: () -> Unit) {
                     .background(Brush.verticalGradient(listOf(LiReadGreen, LiReadGreenLight))),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = book.title.take(1),
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = book.title.take(1),
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {

@@ -118,7 +118,7 @@ class ReaderPageView(context: Context) : TextView(context) {
         // 朗读进度只换底色，不重排文字
         if (contentChanged || speakingRange != currentSpeaking) {
             currentSpeaking = speakingRange
-            setText(buildSpannable())
+            if (contentChanged) rebuildText() else updateSpeakingSpan()
         }
     }
 
@@ -126,15 +126,19 @@ class ReaderPageView(context: Context) : TextView(context) {
     private var cachedHighlights: List<Note> = emptyList()
     private var currentSpeaking: IntRange? = null
 
-    private fun buildSpannable(): Spannable {
-        val spannable = SpannableString(cachedText)
+    private var spannable: SpannableString? = null
+    private var speakingSpan: BackgroundColorSpan? = null
+
+    /** 重建整页文字（只在内容/设置变化时做） */
+    private fun rebuildText() {
+        val text = SpannableString(cachedText)
         val pageEndOffset = pageStart + cachedText.length
 
         cachedHighlights.forEach { note ->
             val s = (note.startOffset - pageStart).coerceIn(0, cachedText.length)
             val e = (note.endOffset - pageStart).coerceIn(0, cachedText.length)
             if (note.startOffset < pageEndOffset && note.endOffset > pageStart && s < e) {
-                spannable.setSpan(
+                text.setSpan(
                     BackgroundColorSpan(note.color),
                     s, e,
                     Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -142,18 +146,32 @@ class ReaderPageView(context: Context) : TextView(context) {
             }
         }
 
-        currentSpeaking?.let { range ->
-            val s = range.first.coerceIn(0, cachedText.length)
-            val e = (range.last + 1).coerceIn(0, cachedText.length)
-            if (s < e) {
-                spannable.setSpan(
-                    BackgroundColorSpan(SPEAKING_BACKGROUND),
-                    s, e,
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
+        spannable = text
+        speakingSpan = null
+        setText(text)
+        updateSpeakingSpan()
+    }
+
+    /**
+     * 只替换朗读高亮这一段 span（逐字推进时每 90ms 调一次），
+     * 不动整页文字，所以不会重排、不会丢选中。
+     */
+    private fun updateSpeakingSpan() {
+        val text = spannable ?: return
+        speakingSpan?.let { text.removeSpan(it) }
+        speakingSpan = null
+
+        val range = currentSpeaking
+        if (range != null) {
+            val from = range.first.coerceIn(0, cachedText.length)
+            val to = (range.last + 1).coerceIn(0, cachedText.length)
+            if (from < to) {
+                val span = BackgroundColorSpan(SPEAKING_BACKGROUND)
+                text.setSpan(span, from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                speakingSpan = span
             }
         }
-        return spannable
+        invalidate()
     }
 
     private companion object {

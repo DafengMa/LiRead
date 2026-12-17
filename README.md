@@ -4,7 +4,7 @@
 带划重点、写感想、全文搜索、**内置离线词典**、字号字体背景调节、页码进度条、AI 朗读（朗读时高亮当前句）、
 PDF⇄EPUB 双向转换，以及网页书源下载。
 
-> 当前版本 **v1.1**（对照 v1.0 的改动见文末「v1.1 更新」）。
+> 当前版本 **v1.2**（各版改动见文末「版本更新」）。
 
 ---
 
@@ -18,7 +18,7 @@ PDF⇄EPUB 双向转换，以及网页书源下载。
 | 4. 全文搜索（含笔记） | 书库页搜索图标：一次搜索所有书的正文 + 所有笔记的摘录与感想，点击结果直接定位到原文；阅读页内还有「本书内搜索」 | `search/SearchScreen.kt`、`ReaderScreen.kt` |
 | 5. 选词查中英词典 / 上网搜索 | 选中词句 → 「查词」先给**内置离线词典**（CC-CEDICT，中英双向）结果，下方再放有道词典、网页搜索、复制 | `dict/DictionaryStore.kt`、`dict/LookupDialog.kt`、`util/Lookup.kt` |
 | 6. 字号 / 字体 / 背景 | 阅读页右上「Aa」：字号 12–32、行距、4 种字体（默认/宋体/黑体/等宽）、5 种背景（纸白/米黄/护眼/浅灰/夜间） | `reader/ReaderSettings.kt` |
-| 7. 页码与进度条 | 底部实时进度条 + `当前页 / 总页数` + 百分比，翻页即保存阅读位置 | `ReaderScreen.kt`、`reader/ReaderViewModel.kt` |
+| 7. 页码与进度条 | 底部一整条可拖动滑杆，滑到任意位置松手即跳页；下面一行「第 X 页 / 共 Y 页 + 百分比」，翻页即保存阅读位置 | `ReaderScreen.kt`、`reader/ReaderViewModel.kt` |
 | 8. AI 朗读（音量、语速） | 系统 TTS 引擎按句朗读、整页读完自动翻页继续；语速 0.5–2.5×、音量 0–100% 可调 | `reader/TtsController.kt` |
 | 9. 名称 LiRead | `res/values/strings.xml` 的 `app_name` | — |
 | 10. 绿色字母 + 白底封面 | `res/drawable-nodpi/splash_logo.png` 启动封面，`res/mipmap-*/ic_launcher.png` 桌面图标，全部白底绿字 | `ui/Splash.kt` |
@@ -111,7 +111,8 @@ LiRead/
         │   ├── format/
         │   │   ├── Parsers.kt            五种格式的解析器 + 章节识别
         │   │   ├── PdfOcrConverter.kt    PDF → OCR → EPUB 生成
-        │   │   └── TextToPdfWriter.kt    纯文本 → A4 PDF（EPUB 回写 PDF）
+        │   │   ├── TextToPdfWriter.kt    纯文本 → A4 PDF（EPUB 回写 PDF）
+        │   │   └── CoverExtractor.kt     PDF 首页 → 书库封面缩略图
         │   ├── library/LibraryScreen.kt  书库、导入（含 PDF 选择）、转换、删除
         │   ├── web/
         │   │   ├── BookBrowserScreen.kt  内置书源浏览器（WebView）
@@ -137,7 +138,7 @@ LiRead/
 
 ### 方式 0：直接装现成的 APK
 
-`LiRead-v1.1-debug.apk`（约 70 MB）已经编译好了，拷到手机点开安装即可。
+`LiRead-v1.2-debug.apk`（约 70 MB）已经编译好了，拷到手机点开安装即可。
 - 系统 Android 7.0（API 24）及以上；
 - 首次安装需允许「安装未知来源应用」；
 - 与 v1.0 使用同一 debug 证书，可直接覆盖升级（书库与笔记保留）；
@@ -206,7 +207,7 @@ gradle wrapper            # 只需一次
 - 支持更多书源格式（mobi / azw3 目前只做了下载与识别，正文解析按文本处理）
 - 书架分组、阅读标签、按进度/书名排序
 - 笔记导出为 Markdown / 文本
-- 朗读时同步高亮整段并自动滚动（当前是按句高亮）
+- 朗读时自动滚动到当前朗读位置（现在是逐字高亮，页面本身不滚动）
 - 云同步（Room + 远端备份）
 
 ---
@@ -219,3 +220,15 @@ gradle wrapper            # 只需一次
 | 2 | 朗读时被读的文句要改变底色 | `TtsController` 分句时记录每句在原文本中的字符区间，阅读页用淡绿 `BackgroundColorSpan` 标出正在朗读的句子；只换底色不重排 |
 | 3 | 检查是否内置词典 | **v1.0 确实没有内置词典**（只有有道/必应跳转）。v1.1 真加了离线 CC-CEDICT（12.5 万条，打包在 APK 内，首次查词本地建索引），原有在线查询保留为补充 |
 | 4 | 新增书籍下载，预置 `https://loves.works/s`，网址可编辑 | 新增设置页（站点增删改，默认预置该网址）+ 内置 WebView 浏览器 + 下载器；下载完成自动解析入库；Manifest 增加 `INTERNET` 权限 |
+
+---
+
+## 八、v1.2 更新（第二轮测试反馈）
+
+| # | 反馈 | 处理 |
+| --- | --- | --- |
+| 1 | 没有显示页码，要当前页 / 总页数 | 底部改成一行醒目文字「第 X 页 / 共 Y 页」+ 百分比（13sp 中等字重），拖动或翻页时实时更新 |
+| 2 | 进度条要能拖动 | 换成 `Slider` 滑杆：按住拖动时页码实时预览（松手才真正跳页，不会卡），松手后 Pager 跳到目标页 |
+| 3 | PDF 要显示原书封面；导入后不该变成转换过的 EPUB | 书库用 `PdfRenderer` 渲染 PDF 首页当缩略图（老书进书库时自动补生成）；导入 PDF 一律先按 **PDF 原样入库**，OCR 只在用户点「OCR 转成 EPUB」时才执行；扫描版（无文字层）导入后立即提示，阅读页也不再一直转圈，而是说明可长按转 EPUB；OCR 产物命名改为「（OCR 文字版）」，且沿用原 PDF 封面，原 PDF 保留 |
+| 4 | 朗读进度要逐字动态显示 | 优先用系统 TTS 的 `onRangeStart`（API 26+ 真实报字位置），引擎不支持时按「4.6 字/秒 × 语速」估算，每 90ms 推进一次；只替换那一段 `BackgroundColorSpan`，不重排整页 |
+| 5 | 设置里加反馈 | 设置页新增「意见反馈」：写内容 → 一键提交到 GitHub Issues（自动带上机型/系统/版本）、或分享到其它 App、或复制 |

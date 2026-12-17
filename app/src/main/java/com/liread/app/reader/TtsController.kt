@@ -33,6 +33,53 @@ class TtsController(context: Context) {
 
     private data class Piece(val start: Int, val end: Int, val text: String)
 
+    // ---- 逐字朗读进度 ----
+    private var piece: Piece? = null
+    private var spokenChars = 0            // 相对当前句子已读到的字符数
+    private var lastRangeEnd = -1          // 已上报的高亮结束位置（页面坐标）
+    private var baseTime = 0L
+    private var baseChars = 0
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val current = piece
+            if (!isSpeaking || current == null) return
+            val elapsed = System.currentTimeMillis() - baseTime
+            // 引擎没给 range 回调时，按语速估算：rate=1.0 时约 4.6 字/秒
+            val estimated = baseChars + (elapsed * 4.6f * rate / 1000f).toInt()
+            spokenChars = estimated.coerceAtMost(current.text.length)
+            emit(current)
+            if (spokenChars < current.text.length) {
+                main.postDelayed(this, TICK_MS)
+            }
+        }
+    }
+
+    private fun startTicker(current: Piece) {
+        main.removeCallbacks(ticker)
+        piece = current
+        spokenChars = 1
+        baseChars = 1
+        baseTime = System.currentTimeMillis()
+        lastRangeEnd = -1
+        emit(current)
+        main.postDelayed(ticker, TICK_MS)
+    }
+
+    private fun stopTicker() {
+        main.removeCallbacks(ticker)
+        piece = null
+        lastRangeEnd = -1
+    }
+
+    /** 把「当前读到第几个字」换算成页面区间并上报（逐字增长） */
+    private fun emit(current: Piece) {
+        val end = current.start + spokenChars.coerceIn(1, current.text.length)
+        if (end == lastRangeEnd) return
+        lastRangeEnd = end
+        onRange?.invoke(current.start, end)
+    }
+
     var rate: Float = 1.0f
         private set
     var volume: Float = 1.0f
@@ -42,15 +89,35 @@ class TtsController(context: Context) {
         private set
 
     private val listener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) = Unit
+        override fun onStart(utteranceId: String?) {
+            main.post { piece?.let { startTicker(it) } }
+        }
+
+        /**
+         * API 26+ 的高精度回调：引擎会告诉我们在第几个字开始发声，
+         * 有它就按真实位置走，没有就用计时估算（见 ticker）。
+         */
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+            main.post {
+                val current = piece ?: return@post
+                spokenChars = end.coerceIn(1, current.text.length)
+                baseChars = spokenChars
+                baseTime = System.currentTimeMillis()
+                emit(current)
+            }
+        }
 
         override fun onDone(utteranceId: String?) {
-            main.post { playNext() }
+            main.post {
+                stopTicker()
+                playNext()
+            }
         }
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
             main.post {
+                stopTicker()
                 isSpeaking = false
                 onFinish = null
             }
@@ -113,6 +180,7 @@ class TtsController(context: Context) {
         onRange = null
         pieces = emptyList()
         cursor = 0
+        stopTicker()
         runCatching { engine?.stop() }
     }
 
@@ -145,17 +213,21 @@ class TtsController(context: Context) {
             callback?.invoke()
             return
         }
-        val piece = pieces[cursor]
+        val next = pieces[cursor]
         val id = "liread_$cursor"
+        // 先记下当前句子，onStart 回调到来时按它开始逐字高亮
+        piece = next
+        spokenChars = 0
+        lastRangeEnd = -1
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume)
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id)
         }
         cursor++
-        onRange?.invoke(piece.start, piece.end)
         tts.setSpeechRate(rate)
-        val result = tts.speak(piece.text, TextToSpeech.QUEUE_FLUSH, params, id)
+        val result = tts.speak(next.text, TextToSpeech.QUEUE_FLUSH, params, id)
         if (result != TextToSpeech.SUCCESS) {
+            stopTicker()
             isSpeaking = false
         }
     }
@@ -197,6 +269,7 @@ class TtsController(context: Context) {
     }
 
     private companion object {
+        const val TICK_MS = 90L
         val ENDERS = charArrayOf('。', '！', '？', '；', '!', '?', ';', '…', '.')
     }
 }

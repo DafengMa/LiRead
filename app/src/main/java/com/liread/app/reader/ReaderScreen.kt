@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -79,6 +80,7 @@ import com.liread.app.ui.LiReadGreenSoft
 import com.liread.app.util.Lookup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private data class SelectionRequest(val start: Int, val end: Int, val quote: String)
 
@@ -181,9 +183,6 @@ fun ReaderScreen(
     val chapterTitle = remember(vm.chapters, currentOffset) {
         vm.chapters.lastOrNull { it.offset <= currentOffset }?.title.orEmpty()
     }
-    val total = vm.pages.size.coerceAtLeast(1)
-    val percent = ((vm.pageIndex + 1) * 100 / total).coerceIn(0, 100)
-
     Column(modifier = Modifier.fillMaxSize().background(bg)) {
 
         // ---------- 顶栏 ----------
@@ -238,10 +237,26 @@ fun ReaderScreen(
         ) {
             if (vm.pages.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = LiReadGreen, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
-                        Spacer(Modifier.height(10.dp))
-                        Text("正在排版分页…", fontSize = 12.sp, color = Color(0xFF8B978B))
+                    if (!vm.loading && vm.text.isBlank()) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        ) {
+                            Text("这本书没有可显示的文字", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = barFg)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "PDF 原样导入时是按文字层读取的；扫描版（整页图片）没有文字层，就会显示成空页。\n回到书库长按这本书，选「转为 EPUB（OCR 识别）」就能读、能搜索、能朗读。",
+                                fontSize = 12.sp,
+                                lineHeight = 19.sp,
+                                color = if (night) Color(0xFF98A1A8) else Color(0xFF7C887C)
+                            )
+                        }
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = LiReadGreen, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                            Spacer(Modifier.height(10.dp))
+                            Text("正在排版分页…", fontSize = 12.sp, color = Color(0xFF8B978B))
+                        }
                     }
                 }
             } else {
@@ -278,31 +293,53 @@ fun ReaderScreen(
             }
         }
 
-        // ---------- 底部：进度条 + 页码 ----------
+        // ---------- 底部：可拖动进度条 + 页码 ----------
+        val totalPages = vm.pages.size.coerceAtLeast(1)
+        var seekValue by remember { mutableStateOf<Float?>(null) }
+        val shownPage = (seekValue ?: (vm.pageIndex + 1).toFloat()).coerceIn(1f, totalPages.toFloat())
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(barBg)
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 6.dp)
         ) {
-            LinearProgressIndicator(
-                progress = { (vm.pageIndex + 1).toFloat() / total },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = LiReadGreen,
-                trackColor = if (night) Color(0xFF333A3F) else Color(0xFFE2E8DC)
-            )
-            Spacer(Modifier.height(4.dp))
+            if (vm.pages.isNotEmpty()) {
+                Slider(
+                    value = shownPage,
+                    onValueChange = { seekValue = it },
+                    onValueChangeFinished = {
+                        val target = ((seekValue ?: shownPage).roundToInt() - 1)
+                            .coerceIn(0, vm.pages.lastIndex.coerceAtLeast(0))
+                        seekValue = null
+                        scope.launch { pagerState.scrollToPage(target) }
+                    },
+                    valueRange = 1f..totalPages.toFloat(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = LiReadGreen,
+                        activeTrackColor = LiReadGreen,
+                        inactiveTrackColor = if (night) Color(0xFF333A3F) else Color(0xFFE2E8DC)
+                    )
+                )
+            } else {
+                Spacer(Modifier.height(10.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${vm.pageIndex + 1} / ${vm.pages.size} 页",
-                    fontSize = 11.sp,
-                    color = if (night) Color(0xFF98A1A8) else Color(0xFF7C887C)
+                    if (vm.pages.isEmpty()) "暂无分页" else "第 ${shownPage.roundToInt()} 页 / 共 $totalPages 页",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = barFg
                 )
-                Spacer(Modifier.width(10.dp))
-                Text("$percent%", fontSize = 11.sp, color = LiReadGreen)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (vm.pages.isEmpty()) "" else "${(shownPage / totalPages * 100).toInt()}%",
+                    fontSize = 12.sp,
+                    color = LiReadGreen,
+                    fontWeight = FontWeight.Medium
+                )
                 Spacer(Modifier.weight(1f))
                 IconButton(
                     onClick = { if (tts.isSpeaking) stopSpeaking() else speakCurrentPage() },
