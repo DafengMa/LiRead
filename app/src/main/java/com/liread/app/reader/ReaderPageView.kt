@@ -115,10 +115,10 @@ class ReaderPageView(context: Context) : TextView(context) {
             setLineSpacing(0f, settings.lineSpacing)
         }
 
-        // 朗读进度只换底色，不重排文字
+        // 朗读进度：内容变了重建整页，只是进度变了就重挂一次带新底色的文字
         if (contentChanged || speakingRange != currentSpeaking) {
             currentSpeaking = speakingRange
-            if (contentChanged) rebuildText() else updateSpeakingSpan()
+            applyText()
         }
     }
 
@@ -126,11 +126,15 @@ class ReaderPageView(context: Context) : TextView(context) {
     private var cachedHighlights: List<Note> = emptyList()
     private var currentSpeaking: IntRange? = null
 
-    private var spannable: SpannableString? = null
-    private var speakingSpan: BackgroundColorSpan? = null
-
-    /** 重建整页文字（只在内容/设置变化时做） */
-    private fun rebuildText() {
+    /**
+     * 生成「划重点 + 朗读高亮」叠加后的整页文字并挂给 TextView。
+     *
+     * 注意：TextView.setText 会把它复制成自己的 SpannedString，
+     * 之后再对原来那个 Spannable 调 setSpan 是不会刷新到屏幕上的，
+     * 所以每次朗读进度变化都必须重新 setText（只重挂 span，不改文字内容，
+     * 因此不会重排换行）。
+     */
+    private fun applyText() {
         val text = SpannableString(cachedText)
         val pageEndOffset = pageStart + cachedText.length
 
@@ -146,36 +150,23 @@ class ReaderPageView(context: Context) : TextView(context) {
             }
         }
 
-        spannable = text
-        speakingSpan = null
-        setText(text)
-        updateSpeakingSpan()
-    }
-
-    /**
-     * 只替换朗读高亮这一段 span（逐字推进时每 90ms 调一次），
-     * 不动整页文字，所以不会重排、不会丢选中。
-     */
-    private fun updateSpeakingSpan() {
-        val text = spannable ?: return
-        speakingSpan?.let { text.removeSpan(it) }
-        speakingSpan = null
-
-        val range = currentSpeaking
-        if (range != null) {
+        currentSpeaking?.let { range ->
             val from = range.first.coerceIn(0, cachedText.length)
             val to = (range.last + 1).coerceIn(0, cachedText.length)
             if (from < to) {
-                val span = BackgroundColorSpan(SPEAKING_BACKGROUND)
-                text.setSpan(span, from, to, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                speakingSpan = span
+                text.setSpan(
+                    BackgroundColorSpan(SPEAKING_BACKGROUND),
+                    from, to,
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
             }
         }
-        invalidate()
+
+        setText(text)
     }
 
     private companion object {
         /** 朗读中的句子底色：淡绿，与用户划重点的黄色区分 */
-        const val SPEAKING_BACKGROUND = 0xFFCDEBC4.toInt()
+        const val SPEAKING_BACKGROUND = 0xFFBEE6AF.toInt()
     }
 }
