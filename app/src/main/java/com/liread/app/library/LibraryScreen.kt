@@ -405,7 +405,7 @@ fun LibraryScreen(
         )
     }
 
-    // 导入 PDF：让用户决定原样导入还是 OCR 转 EPUB
+    // 导入 PDF：默认原样导入，只有用户主动点 OCR 才转 EPUB
     pendingPdf?.let { uri ->
         AlertDialog(
             onDismissRequest = { pendingPdf = null },
@@ -413,20 +413,20 @@ fun LibraryScreen(
             text = {
                 Column {
                     Text(
-                        "扫描版 / 图片版 PDF 只有图像，不能搜索、划重点和朗读；OCR 识别可以把它转成文字版 EPUB。",
+                        "默认按 PDF 原版式导入：翻页看到的就是原书页面，不做任何转换。",
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
                         color = Color(0xFF4A5544)
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "文字版 PDF 直接阅读即可，不需要 OCR。",
+                        "只有扫描版 / 图片版 PDF 才需要 OCR：它没有文字层，不能搜索、划重点和朗读。",
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = Color(0xFF8B978B)
                     )
                     Spacer(Modifier.height(14.dp))
-                    ChoiceButton("OCR 转成 EPUB（推荐扫描版）") {
+                    ChoiceButton("额外生成 OCR 文字版 EPUB（可选）") {
                         val target = uri
                         pendingPdf = null
                         scope.launch {
@@ -445,15 +445,18 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    ChoiceButton("直接导入 PDF（保留原版式）") {
-                        val target = uri
-                        pendingPdf = null
-                        scope.launch { importAll(listOf(target)) }
-                    }
                 }
             },
             confirmButton = {
+                TextButton(onClick = {
+                    val target = uri
+                    pendingPdf = null
+                    scope.launch { importAll(listOf(target)) }
+                }) {
+                    Text("直接导入 PDF", color = LiReadGreen)
+                }
+            },
+            dismissButton = {
                 TextButton(onClick = { pendingPdf = null }) { Text("取消") }
             }
         )

@@ -105,6 +105,18 @@ fun ReaderScreen(
     val barBg = if (night) Color(0xFF1C2024) else Color(0xFFFBFCF8)
     val barFg = if (night) Color(0xFFD3D8DC) else Color(0xFF37402F)
 
+    // PDF 走「原书页面」渲染，绝不重排成文字
+    val loadedBook = vm.book
+    if (loadedBook != null && loadedBook.format.equals("pdf", ignoreCase = true)) {
+        PdfReaderView(
+            book = loadedBook,
+            initialPage = if (initialOffset >= 0) initialOffset else loadedBook.lastOffset,
+            onBack = onBack,
+            onConverted = onBack
+        )
+        return
+    }
+
     var showToc by remember { mutableStateOf(false) }
     var showNotes by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
