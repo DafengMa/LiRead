@@ -1,0 +1,249 @@
+package com.liread.app.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.liread.app.data.DownloadSite
+import com.liread.app.data.SitesStore
+import com.liread.app.ui.LiReadGreen
+
+/**
+ * 设置页：书籍下载站点管理（可增删改）+ 词典/关于信息。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenSite: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var sites by remember { mutableStateOf(SitesStore.load(context)) }
+    var editing by remember { mutableStateOf<DownloadSite?>(null) }
+    var adding by remember { mutableStateOf(false) }
+
+    fun persist(next: List<DownloadSite>) {
+        sites = next
+        SitesStore.save(context, next)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("设置", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.padding(padding).fillMaxWidth(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                SectionTitle("书籍下载站点")
+                Text(
+                    text = "点击站点即可进入内置浏览器；网页中的 epub / pdf / txt 等文件下载后会自动导入书库。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                )
+            }
+
+            itemsIndexed(sites) { index, site ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).clickable { onOpenSite(site.url) }
+                        ) {
+                            Text(site.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                site.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LiReadGreen
+                            )
+                        }
+                        TextButton(onClick = { editing = site }) { Text("编辑") }
+                        IconButton(onClick = {
+                            persist(sites.filterIndexed { i, _ -> i != index })
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "删除站点")
+                        }
+                    }
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(LiReadGreen.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+                        .clickable { adding = true }
+                        .padding(vertical = 14.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = LiReadGreen)
+                    Spacer(Modifier.width(6.dp))
+                    Text("添加站点", color = LiReadGreen, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(12.dp))
+                SectionTitle("内置词典")
+                InfoCard(
+                    title = "CC-CEDICT 离线词典",
+                    body = "已内置约 12 万条中英词条（含拼音与繁体对应），选词查词无需联网；在线词典与网页搜索作为补充。"
+                )
+            }
+
+            item {
+                SectionTitle("关于")
+                InfoCard(title = "LiRead", body = "版本 1.1 · 支持 TXT / EPUB / PDF / Markdown / HTML，内置 OCR 与语音朗读。")
+            }
+        }
+    }
+
+    if (adding || editing != null) {
+        val initial = editing
+        SiteEditorDialog(
+            initial = initial,
+            onDismiss = { adding = false; editing = null },
+            onConfirm = { name, url ->
+                val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+                val next = if (initial == null) {
+                    sites + DownloadSite(name.ifBlank { normalized }, normalized)
+                } else {
+                    sites.map { if (it == initial) DownloadSite(name.ifBlank { normalized }, normalized) else it }
+                }
+                persist(next)
+                adding = false
+                editing = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = LiReadGreen,
+        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun InfoCard(title: String, body: String) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SiteEditorDialog(
+    initial: DownloadSite?,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, url: String) -> Unit
+) {
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var url by remember { mutableStateOf(initial?.url ?: "https://") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "添加下载站点" else "编辑站点") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("网址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name.trim(), url.trim()) },
+                enabled = url.trim().length > 8
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
