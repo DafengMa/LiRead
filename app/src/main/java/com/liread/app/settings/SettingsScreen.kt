@@ -51,7 +51,7 @@ import com.liread.app.data.SitesStore
 import com.liread.app.ui.LiReadGreen
 
 /**
- * 设置页：书籍下载站点管理（可增删改）+ 词典/关于信息。
+ * 设置页：书籍下载站点管理（用户自行填写）+ 词典说明 + 意见反馈。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,7 +93,7 @@ fun SettingsScreen(
             item {
                 SectionTitle("书籍下载站点")
                 Text(
-                    text = "点击站点即可进入内置浏览器；网页中的 epub / pdf / txt 等文件下载后会自动导入书库。",
+                    text = "还没有站点。点下方「添加站点」填写你常用的书库网址（例如网站首页或搜索页），之后就能在书库里点进来下载书籍。网页中的 epub / pdf / txt 等文件下载后会自动导入书库。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
@@ -147,10 +147,10 @@ fun SettingsScreen(
 
             item {
                 Spacer(Modifier.height(12.dp))
-                SectionTitle("内置词典")
+                SectionTitle("词典")
                 InfoCard(
-                    title = "CC-CEDICT 离线词典",
-                    body = "已内置约 12 万条中英词条（含拼音与繁体对应），选词查词无需联网；在线词典与网页搜索作为补充。"
+                    title = "在线词典与网页搜索",
+                    body = "选词后可用有道词典、海词、剑桥英英词典查词，或用必应 / 百度搜索。查词走网络，需要联网。"
                 )
             }
 
@@ -212,7 +212,7 @@ private fun deviceSummary(): String = buildString {
     append("App：LiRead ").append(APP_VERSION)
 }
 
-private const val APP_VERSION = "1.3.0"
+private const val APP_VERSION = "1.4.0"
 
 private fun appVersion(): String = APP_VERSION
 

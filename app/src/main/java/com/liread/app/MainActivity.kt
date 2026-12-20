@@ -88,8 +88,17 @@ private fun LiReadRoot() {
                     onSettings = { navController.navigate("settings") },
                     onDownload = {
                         val site = SitesStore.load(context).firstOrNull()?.url
-                            ?: SitesStore.DEFAULT.first().url
-                        navController.navigate("browser?url=${android.net.Uri.encode(site)}")
+                        if (site.isNullOrBlank()) {
+                            // 不再预置书源：先让用户去设置里填网址
+                            android.widget.Toast.makeText(
+                                context,
+                                "还没有书源，请先在设置里添加站点网址",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            navController.navigate("settings")
+                        } else {
+                            navController.navigate("browser?url=${android.net.Uri.encode(site)}")
+                        }
                     }
                 )
             }
@@ -110,12 +119,22 @@ private fun LiReadRoot() {
                 )
             ) { entry ->
                 val url = entry.arguments?.getString("url").orEmpty()
-                    .ifBlank { SitesStore.DEFAULT.first().url }
-                BookBrowserScreen(
-                    url = url,
-                    onBack = { navController.popBackStack() },
-                    onImported = { }
-                )
+                if (url.isBlank()) {
+                    LaunchedEffect(Unit) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "还没有书源，请先在设置里添加站点网址",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        navController.popBackStack()
+                    }
+                } else {
+                    BookBrowserScreen(
+                        url = url,
+                        onBack = { navController.popBackStack() },
+                        onImported = { }
+                    )
+                }
             }
 
             composable(

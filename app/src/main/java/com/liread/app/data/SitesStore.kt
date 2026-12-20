@@ -7,16 +7,14 @@ import org.json.JSONObject
 data class DownloadSite(val name: String, val url: String)
 
 /**
- * 「书籍下载」站点配置：默认预置一个站点，用户可自行增删改。
+ * 「书籍下载」站点配置：不再预置任何站点，完全由用户自己填写。
  */
 object SitesStore {
 
     private const val PREF = "download_sites"
     private const val KEY = "sites"
 
-    val DEFAULT: List<DownloadSite> = listOf(
-        DownloadSite("Loves Works 书库", "https://loves.works/s")
-    )
+    val DEFAULT: List<DownloadSite> = emptyList()
 
     fun load(context: Context): List<DownloadSite> {
         val raw = context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, null)

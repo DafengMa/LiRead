@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,7 +23,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -45,6 +58,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -66,6 +80,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -93,6 +108,17 @@ fun PdfReaderView(
     var donePages by remember { mutableStateOf(0) }
     var totalPages by remember { mutableStateOf(0) }
     var showConvert by remember { mutableStateOf(false) }
+
+    // 缩放比例：全局共用，翻到下一页时沿用同一放大倍数
+    val zoomPrefs = remember {
+        context.getSharedPreferences("pdf_view", android.content.Context.MODE_PRIVATE)
+    }
+    var zoom by remember { mutableStateOf(zoomPrefs.getFloat("zoom", 1f).coerceIn(1f, 4f)) }
+    val setZoom: (Float) -> Unit = { raw ->
+        val value = raw.coerceIn(1f, 4f)
+        zoom = value
+        zoomPrefs.edit().putFloat("zoom", value).apply()
+    }
 
     if (pageCount <= 0) {
         Column(
@@ -176,6 +202,20 @@ fun PdfReaderView(
                 )
                 Text("PDF 原版 · 共 $pageCount 页", fontSize = 11.sp, color = Color(0xFF8B978B))
             }
+            if (zoom > 1.01f) {
+                Text(
+                    "×${String.format(Locale.US, "%.1f", zoom)}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF3C4A2F),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFE8F1E2))
+                        .clickable { setZoom(1f) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+            }
             TextButton(onClick = { showConvert = true }) {
                 Text("转成 EPUB", fontSize = 12.sp, color = LiReadGreen)
             }
@@ -186,6 +226,8 @@ fun PdfReaderView(
             state = pagerState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             beyondBoundsPageCount = 1,
+            // 放大后横向手势留给页面平移，翻页走底部滑杆/箭头
+            userScrollEnabled = zoom <= 1.01f,
             key = { it }
         ) { index ->
             BoxWithConstraints(
@@ -193,16 +235,24 @@ fun PdfReaderView(
                 contentAlignment = Alignment.Center
             ) {
                 val widthPx = constraints.maxWidth
-                val bitmap by produceState<Bitmap?>(initialValue = null, index, widthPx) {
-                    value = withContext(Dispatchers.IO) { source.render(index, widthPx) }
+                // 放大时按更高分辨率渲染，避免糊
+                val quality = when {
+                    zoom <= 1.3f -> 1f
+                    zoom <= 2.2f -> 2f
+                    else -> 3f
+                }
+                val bitmap by produceState<Bitmap?>(initialValue = null, index, widthPx, quality) {
+                    value = withContext(Dispatchers.IO) {
+                        source.render(index, (widthPx * quality).toInt())
+                    }
                 }
                 val page = bitmap
                 if (page != null) {
-                    Image(
-                        bitmap = page.asImageBitmap(),
-                        contentDescription = "第 ${index + 1} 页",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                    ZoomablePdfPage(
+                        bitmap = page,
+                        zoom = zoom,
+                        onZoomChange = setZoom,
+                        description = "第 ${index + 1} 页"
                     )
                 } else {
                     CircularProgressIndicator(color = LiReadGreen, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
@@ -318,6 +368,89 @@ fun PdfReaderView(
             confirmButton = {
                 TextButton(onClick = { converting = false }) { Text("后台继续", color = LiReadGreen) }
             }
+        )
+    }
+}
+
+/**
+ * 可缩放 / 可平移的单页 PDF。倍数由外部统一持有，因此换页后仍是同一放大比例。
+ */
+@Composable
+private fun ZoomablePdfPage(
+    bitmap: Bitmap,
+    zoom: Float,
+    onZoomChange: (Float) -> Unit,
+    description: String
+) {
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    val currentZoom = rememberUpdatedState(zoom)
+
+    fun clamp(raw: Offset, z: Float): Offset {
+        val maxX = (viewSize.width * (z - 1f) / 2f).coerceAtLeast(0f)
+        val maxY = (viewSize.height * (z - 1f) / 2f).coerceAtLeast(0f)
+        return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+    }
+
+    // 倍数变化时重新夹取平移量（缩回 1 倍即居中）
+    LaunchedEffect(zoom) { offset = clamp(offset, zoom) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = { tap ->
+                        val z = currentZoom.value
+                        if (z > 1.05f) {
+                            onZoomChange(1f)
+                            offset = Offset.Zero
+                        } else {
+                            // 双击把落点放大到屏幕中心附近
+                            val center = Offset(viewSize.width / 2f, viewSize.height / 2f)
+                            val next = 2.2f
+                            onZoomChange(next)
+                            offset = clamp((center - tap) * next, next)
+                        }
+                    }
+                )
+            }
+            // 双指缩放 / 放大后拖动平移。未放大时单指拖动交给外层翻页，不吞手势。
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        val z = currentZoom.value
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        val handle = pressed > 1 || z > 1.01f
+                        if (handle && (zoomChange != 1f || panChange != Offset.Zero)) {
+                            val next = (z * zoomChange).coerceIn(1f, 4f)
+                            if (next != z) onZoomChange(next)
+                            offset = clamp(offset + panChange, next)
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = description,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                    translationX = offset.x
+                    translationY = offset.y
+                }
         )
     }
 }
