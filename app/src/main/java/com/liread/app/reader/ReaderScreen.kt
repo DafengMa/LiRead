@@ -105,14 +105,24 @@ fun ReaderScreen(
     val barBg = if (night) Color(0xFF1C2024) else Color(0xFFFBFCF8)
     val barFg = if (night) Color(0xFFD3D8DC) else Color(0xFF37402F)
 
-    // PDF 走「原书页面」渲染，绝不重排成文字
+    // PDF 默认走「原书页面」渲染；用户点「文字层」才切到抽取文字重排，用于划词/笔记/朗读
     val loadedBook = vm.book
-    if (loadedBook != null && loadedBook.format.equals("pdf", ignoreCase = true)) {
+    val isPdfBook = loadedBook != null && loadedBook.format.equals("pdf", ignoreCase = true)
+    var pdfTextMode by remember { mutableStateOf(false) }
+    if (loadedBook != null && isPdfBook && !pdfTextMode) {
         PdfReaderView(
             book = loadedBook,
             initialPage = if (initialOffset >= 0) initialOffset else loadedBook.lastOffset,
             onBack = onBack,
-            onConverted = onBack
+            onConverted = onBack,
+            onSwitchToText = {
+                pdfTextMode = true
+                android.widget.Toast.makeText(
+                    context,
+                    "已切到文字层：可划词、写笔记、朗读；点右上「原版页」看原书版式",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         )
         return
     }
@@ -218,12 +228,23 @@ fun ReaderScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    chapterTitle.ifBlank { vm.book?.format?.uppercase().orEmpty() },
+                    chapterTitle.ifBlank {
+                        if (isPdfBook) "文字层 · 可划词 / 笔记 / 朗读"
+                        else vm.book?.format?.uppercase().orEmpty()
+                    },
                     fontSize = 11.sp,
                     color = if (night) Color(0xFF98A1A8) else Color(0xFF8B978B),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (isPdfBook) {
+                TextButton(
+                    onClick = { pdfTextMode = false },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("原版页", fontSize = 12.sp, color = barFg)
+                }
             }
             IconButton(onClick = { showSearch = true }) {
                 Icon(Icons.Default.Search, contentDescription = "书内搜索", tint = barFg)

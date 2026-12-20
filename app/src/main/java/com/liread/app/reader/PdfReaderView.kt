@@ -95,7 +95,8 @@ fun PdfReaderView(
     book: Book,
     initialPage: Int,
     onBack: () -> Unit,
-    onConverted: () -> Unit
+    onConverted: () -> Unit,
+    onSwitchToText: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -216,6 +217,9 @@ fun PdfReaderView(
                 )
                 Spacer(Modifier.width(4.dp))
             }
+            TextButton(onClick = onSwitchToText) {
+                Text("文字层", fontSize = 12.sp, color = Color(0xFF37402F))
+            }
             TextButton(onClick = { showConvert = true }) {
                 Text("转成 EPUB", fontSize = 12.sp, color = LiReadGreen)
             }
@@ -226,8 +230,8 @@ fun PdfReaderView(
             state = pagerState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             beyondBoundsPageCount = 1,
-            // 放大后横向手势留给页面平移，翻页走底部滑杆/箭头
-            userScrollEnabled = zoom <= 1.01f,
+            // 无论是否放大，左右滑动都翻页；放大后用双指拖动平移页面
+            userScrollEnabled = true,
             key = { it }
         ) { index ->
             BoxWithConstraints(
@@ -417,22 +421,23 @@ private fun ZoomablePdfPage(
                     }
                 )
             }
-            // 双指缩放 / 放大后拖动平移。未放大时单指拖动交给外层翻页，不吞手势。
+            // 双指缩放 / 双指拖动平移：单指横向手势全部让给翻页
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.count { it.pressed }
-                        val z = currentZoom.value
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-                        val handle = pressed > 1 || z > 1.01f
-                        if (handle && (zoomChange != 1f || panChange != Offset.Zero)) {
-                            val next = (z * zoomChange).coerceIn(1f, 4f)
-                            if (next != z) onZoomChange(next)
-                            offset = clamp(offset + panChange, next)
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        if (pressed > 1) {
+                            val z = currentZoom.value
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val next = (z * zoomChange).coerceIn(1f, 4f)
+                                if (next != z) onZoomChange(next)
+                                offset = clamp(offset + panChange, next)
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
                         }
                     } while (event.changes.any { it.pressed })
                 }
