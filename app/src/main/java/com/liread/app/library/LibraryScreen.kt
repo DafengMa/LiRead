@@ -26,8 +26,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Note
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -82,10 +84,26 @@ fun LibraryScreen(
     onSearch: () -> Unit,
     onNotes: () -> Unit,
     onSettings: () -> Unit,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    onCommunity: () -> Unit = {},
+    onAccount: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 登录状态：从「注册/登录」页返回时刷新
+    var loggedIn by remember { mutableStateOf(com.liread.app.net.SessionStore.isLoggedIn(context)) }
+    var userName by remember { mutableStateOf(com.liread.app.net.SessionStore.username(context)) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                loggedIn = com.liread.app.net.SessionStore.isLoggedIn(context)
+                userName = com.liread.app.net.SessionStore.username(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val books by Graph.repo.observeBooks().collectAsState(initial = emptyList())
     var importing by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Book?>(null) }
@@ -195,30 +213,84 @@ fun LibraryScreen(
     Scaffold(
         containerColor = Color.White,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("LiRead", color = LiReadGreen, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("书库", fontSize = 15.sp, color = Color(0xFF6B776B))
+            Column(modifier = Modifier.background(Color.White)) {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("LiRead", color = LiReadGreen, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("书库", fontSize = 15.sp, color = Color(0xFF6B776B))
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onSearch) {
+                            Icon(Icons.Default.Search, contentDescription = "全文搜索")
+                        }
+                        IconButton(onClick = onNotes) {
+                            Icon(Icons.Default.Note, contentDescription = "我的笔记")
+                        }
+                        IconButton(onClick = onDownload) {
+                            Text("下载", fontSize = 13.sp, color = LiReadGreen, fontWeight = FontWeight.Medium)
+                        }
+                        IconButton(onClick = onSettings) {
+                            Icon(Icons.Default.Settings, contentDescription = "设置")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
+                )
+
+                // 首页常驻入口：交流（24 小时帖子）+ 注册/登录
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(LiReadGreen.copy(alpha = 0.10f))
+                            .clickable(onClick = onCommunity)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Forum,
+                            contentDescription = null,
+                            tint = LiReadGreen,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("交流", fontSize = 13.sp, color = Color(0xFF2F3D26), fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.width(6.dp))
+                        Text("24 小时", fontSize = 10.sp, color = Color(0xFF8B978B))
                     }
-                },
-                actions = {
-                    IconButton(onClick = onSearch) {
-                        Icon(Icons.Default.Search, contentDescription = "全文搜索")
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFFF1F3EE))
+                            .clickable(onClick = onAccount)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Person,
+                            contentDescription = null,
+                            tint = Color(0xFF4A5544),
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (loggedIn) userName.ifBlank { "我的账号" } else "注册/登录",
+                            fontSize = 13.sp,
+                            color = Color(0xFF2F3D26),
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    IconButton(onClick = onNotes) {
-                        Icon(Icons.Default.Note, contentDescription = "我的笔记")
-                    }
-                    IconButton(onClick = onDownload) {
-                        Text("下载", fontSize = 13.sp, color = LiReadGreen, fontWeight = FontWeight.Medium)
-                    }
-                    IconButton(onClick = onSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "设置")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
-            )
+                }
+            }
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(

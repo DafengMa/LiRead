@@ -23,6 +23,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.liread.app.auth.AuthScreen
+import com.liread.app.community.CommunityScreen
 import com.liread.app.data.Graph
 import com.liread.app.data.SitesStore
 import com.liread.app.library.LibraryScreen
@@ -86,6 +88,8 @@ private fun LiReadRoot() {
                     onSearch = { navController.navigate("search") },
                     onNotes = { navController.navigate("notes") },
                     onSettings = { navController.navigate("settings") },
+                    onCommunity = { navController.navigate("community") },
+                    onAccount = { navController.navigate("auth") },
                     onDownload = {
                         val site = SitesStore.load(context).firstOrNull()?.url
                         if (site.isNullOrBlank()) {
@@ -154,8 +158,30 @@ private fun LiReadRoot() {
                 )
             }
 
-            composable("search") {
-                SearchScreen(
+            composable("community") {
+                CommunityScreen(
+                    onBack = { navController.popBackStack() },
+                    onLogin = { navController.navigate("auth") },
+                    onOpenSettings = { navController.navigate("settings") }
+                )
+            }
+
+            composable("auth") {
+                AuthScreen(
+                    onBack = { navController.popBackStack() },
+                    onDone = {
+                        android.widget.Toast.makeText(
+                            context,
+                            "已登录，可以去「交流」发帖了",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                        navController.popBackStack()
+                    },
+                    onOpenSettings = { navController.navigate("settings") }
+                )
+            }
+
+            composable("search") {                SearchScreen(
                     onBack = { navController.popBackStack() },
                     onOpenBookAt = { bookId, offset ->
                         navController.navigate("reader/$bookId?offset=$offset")

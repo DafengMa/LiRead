@@ -1,10 +1,10 @@
 # LiRead · 安卓本地阅读器
 
 纯白底 + 绿色 `LiRead` 字标的安卓阅读 App，支持 TXT / EPUB / PDF / Markdown / HTML，
-带划重点、写感想、全文搜索、**内置离线词典**、字号字体背景调节、页码进度条、AI 朗读（朗读时高亮当前句）、
-PDF⇄EPUB 双向转换，以及网页书源下载。
+带划重点、写感想、全文搜索、**在线查词**、字号字体背景调节、页码进度条、AI 朗读（朗读时高亮当前句）、
+PDF⇄EPUB 双向转换、网页书源下载，以及 24 小时书友交流。
 
-> 当前版本 **v1.2.1**（各版改动见文末「版本更新」）。
+> 当前版本 **v1.5.0**（各版改动见文末「版本更新」）。
 
 ---
 
@@ -16,7 +16,7 @@ PDF⇄EPUB 双向转换，以及网页书源下载。
 | 2. 自由导入本地书籍 | 系统文件选择器（可多选）导入，文件复制进 App 私有目录后解析入库 | `library/LibraryScreen.kt` + `data/BookRepository.kt` |
 | 3. 阅读笔记：写感想、划重点 | 长按选中 → 浮动菜单「划重点 / 写感想」，重点以彩色底纹显示在正文，感想可随时编辑查看 | `reader/ReaderPageView.kt`、`notes/NotesScreen.kt` |
 | 4. 全文搜索（含笔记） | 书库页搜索图标：一次搜索所有书的正文 + 所有笔记的摘录与感想，点击结果直接定位到原文；阅读页内还有「本书内搜索」 | `search/SearchScreen.kt`、`ReaderScreen.kt` |
-| 5. 选词查中英词典 / 上网搜索 | 选中词句 → 「查词」先给**内置离线词典**（CC-CEDICT，中英双向）结果，下方再放有道词典、网页搜索、复制 | `dict/DictionaryStore.kt`、`dict/LookupDialog.kt`、`util/Lookup.kt` |
+| 5. 选词查中英词典 / 上网搜索 | 选中词句 → 「查词」弹出在线词典（有道中/英、海词、剑桥英英）与必应 / 百度网页搜索、复制 | `dict/DictionaryStore.kt`、`dict/LookupDialog.kt`、`util/Lookup.kt` |
 | 6. 字号 / 字体 / 背景 | 阅读页右上「Aa」：字号 12–32、行距、4 种字体（默认/宋体/黑体/等宽）、5 种背景（纸白/米黄/护眼/浅灰/夜间） | `reader/ReaderSettings.kt` |
 | 7. 页码与进度条 | 底部一整条可拖动滑杆，滑到任意位置松手即跳页；下面一行「第 X 页 / 共 Y 页 + 百分比」，翻页即保存阅读位置 | `ReaderScreen.kt`、`reader/ReaderViewModel.kt` |
 | 8. AI 朗读（音量、语速） | 系统 TTS 引擎按句朗读、整页读完自动翻页继续；语速 0.5–2.5×、音量 0–100% 可调 | `reader/TtsController.kt` |
@@ -25,7 +25,7 @@ PDF⇄EPUB 双向转换，以及网页书源下载。
 | 11. PDF 经 OCR 转成 EPUB | **导入 PDF 时由用户选择**「OCR 转 EPUB」还是「直接导入」；之后也能在书库长按随时转 | `format/PdfOcrConverter.kt`、`library/LibraryScreen.kt` |
 | 12. EPUB / 其他书转回 PDF | 书库长按非 PDF 书籍 → 「转为 PDF」，按 A4 版面排版绘制并带页码，生成的书可直接打开 | `format/TextToPdfWriter.kt` |
 | 13. 朗读高亮当前句 | 朗读时正在读的那句话加淡绿底色，读完一句跳到下一句，翻页后续读继续高亮 | `reader/TtsController.kt`、`reader/ReaderPageView.kt` |
-| 14. 书籍下载 + 可编辑书源 | 书库右上「下载」进入内置浏览器，预置 `https://loves.works/s`；设置页可增删改站点；网页里点到 epub/pdf/txt 自动下载并导入书库 | `web/BookBrowserScreen.kt`、`web/BookDownloader.kt`、`settings/SettingsScreen.kt`、`data/SitesStore.kt` |
+| 14. 书籍下载 + 可编辑书源 | 书库右上「下载」进入内置浏览器；书源不预置，设置页自行增删改；网页里点到 epub/pdf/txt 自动下载并导入书库 | `web/BookBrowserScreen.kt`、`web/BookDownloader.kt`、`settings/SettingsScreen.kt`、`data/SitesStore.kt` |
 
 ### 阅读体验的关键设计
 
@@ -67,18 +67,24 @@ PDF⇄EPUB 双向转换，以及网页书源下载。
   用 `android.graphics.pdf.PdfDocument` 按 A4（595×842pt）重新排版，页脚带页码，生成一本新书
   「书名（PDF）」。导入 → OCR → 再导回 PDF 这条链路是通的。
 
-### 内置词典（离线）
+### 查词（在线）
 
-- 内置 **CC-CEDICT** 词库（约 12.5 万条，含简体 / 繁体 / 拼音 / 英文释义，CC BY-SA 3.0），
-  以 3.8 MB 压缩文件打包在 APK 的 `res/raw/cedict_gz` 里。
-- **首次查词**时自动解压导入到 SQLite（`liread_dict.db`，一次性，约十几秒，弹窗里有进度），
-  之后完全离线查询，不再需要网络。
-- 中文：整词 / 前缀 / 长句取最长可查前缀与后缀；英文：通过释义反向索引查中文词条。
-- 内置词典查不到时，弹窗底部仍提供有道词典、网页搜索、复制。
+- v1.4.0 起**不再内置离线词典**（原 CC-CEDICT 已移除），查词全部走在线页面：
+  有道词典（按中/英自动选词库）、海词、剑桥英英词典，以及必应 / 百度搜索，另有「复制」。
+- 查词需要联网；查不到或没网时仍可复制选中文字。
+
+### 书友交流（v1.5.0，需自建服务）
+
+- 书库页标题下方常驻「交流」入口：书友短帖广场，**帖子只保留 24 小时**，
+  服务器端每分钟扫描一次，到点直接删除（不是隐藏）。客户端卡片上显示「剩余 xh ym」。
+- 发帖需要登录，只能删除自己的帖子；单条上限 300 字，同账号 10 秒内只能发一条。
+- 账号与帖子都存放在**你自己的服务器**上：工程 `server/` 目录是一个零依赖 Node.js 服务，
+  `node index.js` 即可启动；App 里「设置 → 书友交流与账号」填写该服务地址即可。
+- 帖子内容会存到服务器的 `data.json`；LiRead 不会上传书籍文件、阅读进度和笔记。
 
 ### 书籍下载
 
-- 书库右上角「下载」直接打开预置书源 **`https://loves.works/s`**（可在设置里改）。
+- 书库右上角「下载」打开你在设置里填写的第一个书源（首次使用会提示先去添加）。
 - 设置页（书库右上齿轮）→「书籍下载站点」：点站点进入内置浏览器，右侧「编辑」改名称 / 网址，
   垃圾桶删除，「添加站点」可加任意新站点。
 - 浏览网页时，点到 `.epub / .pdf / .txt / .md / .html / .mobi / .azw3` 结尾的链接
@@ -94,6 +100,9 @@ LiRead/
 ├── settings.gradle.kts / build.gradle.kts / gradle.properties
 ├── gradle/wrapper/gradle-wrapper.properties
 ├── README.md
+├── server/                            书友交流服务（Node.js 18+，零依赖）
+│   ├── index.js                       注册/登录、24 小时帖子、过期清理
+│   └── README.md                      部署与接口说明
 └── app/
     ├── build.gradle.kts
     ├── proguard-rules.pro
@@ -101,13 +110,16 @@ LiRead/
         ├── AndroidManifest.xml
         ├── java/com/liread/app/
         │   ├── LiReadApp.kt              应用入口（初始化数据库、PDF 引擎）
-        │   ├── MainActivity.kt           导航：书库 / 阅读 / 搜索 / 笔记 / 设置 / 浏览器 + 启动封面
+        │   ├── MainActivity.kt           导航：书库 / 阅读 / 搜索 / 笔记 / 设置 / 浏览器 / 交流 / 账号
         │   ├── data/                     书与笔记的数据层（Room）
         │   │   ├── Entities.kt  Daos.kt  AppDatabase.kt  BookRepository.kt
-        │   │   └── SitesStore.kt         下载站点配置（默认 https://loves.works/s）
-        │   ├── dict/
-        │   │   ├── DictionaryStore.kt    内置 CC-CEDICT 词典（首次查词导入 SQLite）
-        │   │   └── LookupDialog.kt       查词弹窗（离线结果 + 在线补充）
+        │   │   └── SitesStore.kt         下载站点配置（默认空，由用户填写）
+        │   ├── net/
+        │   │   ├── SessionStore.kt       交流服务器地址与登录令牌
+        │   │   └── ApiClient.kt          注册/登录、帖子读写的 HTTP 客户端
+        │   ├── auth/AuthScreen.kt        注册 / 登录界面
+        │   ├── community/CommunityScreen.kt  书友交流（24 小时帖子广场）
+        │   ├── dict/LookupDialog.kt      查词弹窗（在线词典 + 网页搜索）
         │   ├── format/
         │   │   ├── Parsers.kt            五种格式的解析器 + 章节识别
         │   │   ├── PdfOcrConverter.kt    PDF → OCR → EPUB 生成
@@ -138,7 +150,7 @@ LiRead/
 
 ### 方式 0：直接装现成的 APK
 
-`LiRead-v1.2.1-debug.apk`（约 70 MB）已经编译好了，拷到手机点开安装即可。
+`LiRead-v1.5.0-debug.apk`（约 70 MB）已经编译好了，拷到手机点开安装即可。
 - 系统 Android 7.0（API 24）及以上；
 - 首次安装需允许「安装未知来源应用」；
 - 与 v1.0 使用同一 debug 证书，可直接覆盖升级（书库与笔记保留）；
@@ -184,6 +196,8 @@ gradle wrapper            # 只需一次
 8. **扫描版 PDF 转 EPUB**：导入时选「OCR 转成 EPUB」，或之后长按这本 PDF →「转为 EPUB（OCR 识别）」。
 9. **转回 PDF**：长按任意非 PDF 书籍 →「转为 PDF」，书库会多一本「书名（PDF）」。
 10. **下载书**：书库右上「下载」进内置书源；设置（右上齿轮）里可以增删改站点。
+11. **书友交流**：书库标题下「交流」→ 未登录先点「注册/登录」→ 回到交流发帖；帖子 24 小时后自动消失。
+12. **账号与服务器**：设置页「书友交流与账号」里填服务器地址、查看登录状态、退出登录。
 
 ---
 
@@ -194,10 +208,12 @@ gradle wrapper            # 只需一次
 - 朗读音色取决于手机自带的 TTS 引擎（华为/小米/三星/Google 等），
   若某台设备没有中文语音包，需要在系统「设置 → 语音合成」里装一下中文语音。
 - EPUB 只处理文字内容（阅读体验统一），复杂版式、图片会以文字顺序呈现。
-- 内置词典查不到时才会用到有道、必应的在线页面，这时需要联网。
+- 查词全部走在线页面（有道 / 海词 / 剑桥 / 必应 / 百度），需要联网。
 - EPUB → PDF 用的是纯文字排版（不含插图），适合保存与打印，不是原版式的「照相式」还原。
-- 书源网页的可用性取决于站点本身：`https://loves.works/s` 直连探测过一次返回 503，App 内用浏览器 UA 打开；
-  若某站点打不开或需要登录，可在设置里换站，或用站点内的登录流程（WebView 保留 Cookie）。
+- 书源网页的可用性取决于站点本身；有的站点会返回 503 或要求登录，App 内用浏览器 UA 打开，
+  需要登录时可在内置浏览器里完成（WebView 保留 Cookie）。某个站点打不开就在设置里换一个。
+- 「交流」和账号依赖你自己部署的 `server/`：没有填服务器地址时只能看书，不能发帖；
+  帖子 24 小时过期由服务器执行，所以务必让服务常驻（systemd / pm2 / docker 均可）。
 - 下载只处理直链文件型链接，网盘、需要 Cookie + 验证码的下载不在支持范围。
 
 ---
@@ -275,3 +291,44 @@ gradle wrapper            # 只需一次
 | --- | --- | --- |
 | 1 | PDF 放大后无法滑动翻页 | 手势重新分工：**单指左右滑动永远翻页**（左滑下一页、右滑上一页，放大状态下同样有效）；缩放与平移改为双指——双指捏合缩放，双指拖动平移放大后的页面。原因是一页同时要「单指拖动平移」和「单指滑动翻页」无法共存，按你的要求把单指留给翻页 |
 | 2 | 读 PDF 时也要能划词查询、做笔记、全文朗读 | PDF 阅读页顶栏新增「文字层」：切到本书的文字版面（同一本书、同一份笔记），即可长按选词 → 查词 / 搜索 / 划重点 / 写感想 / 朗读，也支持全文搜索与逐页自动续读的整本朗读；文字层顶栏有「原版页」按钮随时回原书版式。原版页是位图，没有任何文字对象，所以选字只能在文字层完成 |
+
+---
+
+## 十一、v1.5.0 更新（第四轮反馈）
+
+| # | 反馈 | 处理 |
+| --- | --- | --- |
+| 1 | PDF 要能横屏读，也要能竖屏读 | PDF 阅读页顶栏新增方向按钮（↻）：点一下在横屏与竖屏之间切换，选择记在 `pdf_view` 偏好里，下次打开这本书仍是你选的方向；离开 PDF 页面时自动恢复系统默认方向，不影响文字书的排版。横屏后页面按新宽度重新渲染（放大倍数保持不变），左右滑动依旧翻页 |
+| 2 | 首页新增「交流」，帖子只保留 24 小时 | 书库页标题下方常驻「交流 · 24 小时」入口：短帖广场，任何人可读，登录后可发（300 字内）、可删自己的帖子；每条卡片显示「剩余 xh ym」，到点由服务器清除（`server/index.js` 每分钟扫描一次，直接删除而非隐藏）。服务端还有同账号 10 秒防刷 |
+| 3 | 首页新增「注册/登录」 | 书库页同排新增「注册/登录」入口（登录后显示用户名）：用户名 2–20 字 + 密码 ≥6 位，可选注册 / 登录两种模式；令牌存在本地偏好里，设置页可查看登录状态并退出。服务端密码用 scrypt 加盐散列，令牌用 HMAC 签名，30 天有效 |
+
+### 账号与交流服务怎么部署（server/）
+
+```bash
+cd LiRead/server
+node index.js            # 默认 8080 端口，零依赖，不需要 npm install
+```
+
+- 需要 **Node.js 18+**；数据保存在 `server/data.json`，签名密钥在首次启动时生成到 `server/secret.txt`。
+- 本机自测：手机与电脑同一 Wi-Fi，`设置 → 书友交流与账号 → 交流服务器` 填 `http://电脑内网IP:8080`。
+- 公网：放到有域名和 HTTPS 的机器上（Nginx 反代 8080），App 里填 `https://你的域名`。
+  常驻可用 `systemd`、`pm2` 或 `docker`，例如：
+
+```ini
+[Unit]
+Description=LiRead community server
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/liread/server
+ExecStart=/usr/bin/node index.js
+Environment=PORT=8080
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- 接口：`POST /api/register`、`POST /api/login`、`GET /api/posts`、`POST /api/posts`、
+  `DELETE /api/posts/:id`、`GET /api/health`（部署后浏览器打开它可确认服务已起来）。
+- 只保存「用户名 + 帖子」，**不接收**书籍文件、阅读进度、笔记，也没有任何用户行为统计。

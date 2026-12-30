@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +116,30 @@ fun PdfReaderView(
         context.getSharedPreferences("pdf_view", android.content.Context.MODE_PRIVATE)
     }
     var zoom by remember { mutableStateOf(zoomPrefs.getFloat("zoom", 1f).coerceIn(1f, 4f)) }
+
+    // 横屏 / 竖屏：PDF 阅读支持两种方向，选择会被记住；离开 PDF 页面恢复系统默认
+    val activity = remember(context) { context.findActivity() }
+    var landscape by remember { mutableStateOf(zoomPrefs.getBoolean("landscape", false)) }
+    DisposableEffect(activity) {
+        if (activity != null) {
+            activity.requestedOrientation = if (landscape) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        }
+        onDispose {
+            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    LaunchedEffect(landscape) {
+        zoomPrefs.edit().putBoolean("landscape", landscape).apply()
+        activity?.requestedOrientation = if (landscape) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
     val setZoom: (Float) -> Unit = { raw ->
         val value = raw.coerceIn(1f, 4f)
         zoom = value
@@ -216,6 +241,17 @@ fun PdfReaderView(
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 )
                 Spacer(Modifier.width(4.dp))
+            }
+            IconButton(
+                onClick = { landscape = !landscape },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    Icons.Default.ScreenRotation,
+                    contentDescription = if (landscape) "切换为竖屏" else "切换为横屏",
+                    tint = Color(0xFF37402F),
+                    modifier = Modifier.size(20.dp)
+                )
             }
             TextButton(onClick = onSwitchToText) {
                 Text("文字层", fontSize = 12.sp, color = Color(0xFF37402F))
@@ -458,6 +494,18 @@ private fun ZoomablePdfPage(
                 }
         )
     }
+}
+
+/**
+ * 从 Context 里找到 Activity：切换横竖屏需要调用 Activity.requestedOrientation。
+ */
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var ctx: android.content.Context? = this
+    while (ctx is android.content.ContextWrapper) {
+        if (ctx is android.app.Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 /**

@@ -42,12 +42,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liread.app.data.DownloadSite
 import com.liread.app.data.SitesStore
+import com.liread.app.net.SessionStore
 import com.liread.app.ui.LiReadGreen
 
 /**
@@ -64,6 +66,9 @@ fun SettingsScreen(
     var editing by remember { mutableStateOf<DownloadSite?>(null) }
     var adding by remember { mutableStateOf(false) }
     var feedbackOpen by remember { mutableStateOf(false) }
+    var serverUrl by remember { mutableStateOf(SessionStore.server(context)) }
+    var serverEditing by remember { mutableStateOf(false) }
+    var loginName by remember { mutableStateOf(SessionStore.username(context)) }
 
     fun persist(next: List<DownloadSite>) {
         sites = next
@@ -147,6 +152,67 @@ fun SettingsScreen(
 
             item {
                 Spacer(Modifier.height(12.dp))
+                SectionTitle("书友交流与账号")
+                Text(
+                    text = "「交流」是书友之间的短帖广场，帖子只保留 24 小时，到点由服务器自动清除。" +
+                        "账号和帖子都存放在你自己部署的服务器上（工程里的 server 目录），这里填它的地址。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("交流服务器", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                serverUrl.ifBlank { "还没有填写" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (serverUrl.isBlank()) Color(0xFF9AA79A) else LiReadGreen
+                            )
+                        }
+                        TextButton(onClick = { serverEditing = true }) { Text("编辑") }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("账号", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (loginName.isBlank()) "未登录" else "已登录：$loginName",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (loginName.isNotBlank()) {
+                            TextButton(onClick = {
+                                SessionStore.clearSession(context)
+                                loginName = ""
+                            }) { Text("退出登录", color = Color(0xFFC0392B)) }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(12.dp))
                 SectionTitle("词典")
                 InfoCard(
                     title = "在线词典与网页搜索",
@@ -203,6 +269,54 @@ fun SettingsScreen(
     if (feedbackOpen) {
         FeedbackDialog(onDismiss = { feedbackOpen = false })
     }
+
+    if (serverEditing) {
+        ServerDialog(
+            initial = serverUrl,
+            onDismiss = { serverEditing = false },
+            onConfirm = { url ->
+                SessionStore.setServer(context, url)
+                serverUrl = SessionStore.server(context)
+                serverEditing = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ServerDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var url by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("交流服务器地址") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    placeholder = { Text("http://192.168.1.10:8080", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "填你部署 server/index.js 后的访问地址。局域网调试可写 http://内网IP:8080，" +
+                        "公网部署要写 https://你的域名。留空表示不使用交流功能。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(url.trim()) }) { Text("保存", color = LiReadGreen) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 /** 反馈里附带的设备信息，方便定位问题 */
@@ -212,7 +326,7 @@ private fun deviceSummary(): String = buildString {
     append("App：LiRead ").append(APP_VERSION)
 }
 
-private const val APP_VERSION = "1.4.1"
+private const val APP_VERSION = "1.5.0"
 
 private fun appVersion(): String = APP_VERSION
 
