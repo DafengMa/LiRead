@@ -308,7 +308,13 @@ fun PdfReaderView(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text("PDF 原版 · 共 $pageCount 页", fontSize = 11.sp, color = Color(0xFF8B978B))
+                Text(
+                    if (zoom > 1.02f) "已放大 · 拖上下左右看，翻页用下方箭头"
+                    else "PDF 原版 · 共 $pageCount 页 · 上下滑动看整页，双击放大",
+                    fontSize = 11.sp,
+                    color = Color(0xFF8B978B),
+                    maxLines = 2
+                )
             }
             if (zoom > 1.01f) {
                 Text(
