@@ -187,8 +187,10 @@ object PdfOcrConverter {
 
             pages.forEachIndexed { index, page ->
                 val fileName = String.format(Locale.US, "page_%04d.xhtml", index + 1)
-                val chapterTitle = guessChapterTitle(page) ?: "第 ${page.number} 页"
-                files.add(fileName to chapterTitle)
+                // 没有识别出章节标题的页，不要再编一个「第 N 页」当标题：
+                // 那会被写成正文里的 <h1>，读起来每翻一页就冒出一行页码。
+                val chapterTitle = guessChapterTitle(page)
+                files.add(fileName to (chapterTitle ?: ""))
                 zip.putNextEntry(ZipEntry("OEBPS/$fileName"))
                 zip.write(pageXhtml(chapterTitle, page.text).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
@@ -211,7 +213,7 @@ object PdfOcrConverter {
         return if (HEADING_REGEX.containsMatchIn(firstLine)) firstLine else null
     }
 
-    private fun pageXhtml(chapterTitle: String, text: String): String {
+    private fun pageXhtml(chapterTitle: String?, text: String): String {
         val paragraphs = text.split(Regex("\\n{2,}"))
             .map { it.trim().replace(Regex("\\n+"), " ") }
             .filter { it.isNotEmpty() }
@@ -226,25 +228,28 @@ object PdfOcrConverter {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
             append("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n")
             append("<meta charset=\"utf-8\"/>\n")
-            append("<title>${escape(chapterTitle)}</title>\n")
+            append("<title>${escape(chapterTitle ?: "正文")}</title>\n")
             append("<style>\n")
             append("body{line-height:1.6;margin:0 0.8em;}\n")
             append("h1{font-size:1.15em;margin:0.9em 0 0.5em;text-align:center;}\n")
             append("p{margin:0;line-height:1.6;}\n")
             append("</style>\n")
             append("</head>\n<body>\n")
-            append("<h1>${escape(chapterTitle)}</h1>\n")
+            if (!chapterTitle.isNullOrBlank()) append("<h1>${escape(chapterTitle)}</h1>\n")
             append("<p>").append(body).append("</p>\n")
             append("</body>\n</html>")
         }
     }
 
     private fun navXhtml(bookTitle: String, files: List<Pair<String, String>>): String = buildString {
+        // 目录只收真正识别到章节标题的页；一页一个「第 N 页」的目录等于把页码又抄了一遍
+        val titled = files.filter { it.second.isNotBlank() }
+        val entries = if (titled.isNotEmpty()) titled else listOf((files.first().first) to "正文")
         append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
         append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n")
         append("<head><title>目录</title></head>\n<body>\n")
         append("<nav epub:type=\"toc\" id=\"toc\"><h1>目录</h1><ol>\n")
-        files.forEach { (file, chapterTitle) ->
+        entries.forEach { (file, chapterTitle) ->
             append("<li><a href=\"$file\">${escape(chapterTitle)}</a></li>\n")
         }
         append("</ol></nav>\n</body>\n</html>")
