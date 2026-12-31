@@ -28,6 +28,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -75,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -361,46 +365,48 @@ fun PdfReaderView(
             state = pagerState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             beyondBoundsPageCount = 1,
-            // 无论是否放大，左右滑动都翻页；放大后用双指拖动平移页面
-            userScrollEnabled = true,
+            // 未放大时左右滑动翻页；放大后左右滑动留给横向滚动，翻页改用底部箭头/进度条
+            userScrollEnabled = zoom <= 1.02f,
             key = { it }
         ) { index ->
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                val widthPx = constraints.maxWidth
-                val heightPx = constraints.maxHeight
-                // 放大时按更高分辨率渲染，避免糊
-                val quality = when {
-                    zoom <= 1.3f -> 1f
-                    zoom <= 2.2f -> 2f
-                    else -> 3f
-                }
-                // 只按「实际显示宽度」渲染：横屏时页面被高度限制，宽度不再等于屏幕宽度，
-                // 否则横屏 + 放大一次就会申请几百 MB 的位图，直接 OOM 崩溃。
-                val aspect = source.pageAspect(index) ?: 1.414f
-                val fitWidth = minOf(widthPx.toFloat(), heightPx / aspect)
-                val maxPixels = 8_000_000f
-                val byPixels = kotlin.math.sqrt(maxPixels / aspect)
-                val byLongSide = 4096f / aspect
-                val targetWidth = minOf(fitWidth * quality, byPixels, byLongSide)
-                    .toInt().coerceAtLeast(240)
-                val bitmap by produceState<Bitmap?>(initialValue = null, index, targetWidth) {
-                    value = withContext(Dispatchers.IO) {
-                        source.render(index, targetWidth)
+            Box(modifier = Modifier.fillMaxSize().background(Color(0xFFF1F2EE))) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val widthPx = constraints.maxWidth
+                    // 放大时按更高分辨率渲染，避免糊
+                    val quality = when {
+                        zoom <= 1.3f -> 1f
+                        zoom <= 2.2f -> 2f
+                        else -> 3f
                     }
-                }
-                val page = bitmap
-                if (page != null) {
-                    ZoomablePdfPage(
-                        bitmap = page,
-                        zoom = zoom,
-                        onZoomChange = setZoom,
-                        description = "第 ${index + 1} 页"
-                    )
-                } else {
-                    CircularProgressIndicator(color = LiReadGreen, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    // 页面按「屏幕宽度」渲染：横屏竖屏都让文字铺满宽度
+                    val aspect = source.pageAspect(index) ?: 1.414f
+                    val maxPixels = 6_000_000f
+                    val byPixels = kotlin.math.sqrt(maxPixels / aspect)
+                    val byLongSide = 4096f / aspect
+                    val targetWidth = minOf(widthPx.toFloat() * quality, byPixels, byLongSide)
+                        .toInt().coerceAtLeast(240)
+                    val bitmap by produceState<Bitmap?>(initialValue = null, index, targetWidth) {
+                        value = withContext(Dispatchers.IO) {
+                            source.render(index, targetWidth)
+                        }
+                    }
+                    val page = bitmap
+                    if (page != null) {
+                        PdfPageScroll(
+                            bitmap = page,
+                            zoom = zoom,
+                            onZoomChange = setZoom,
+                            description = "第 ${index + 1} 页"
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                color = LiReadGreen,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -624,86 +630,71 @@ fun PdfReaderView(
 }
 
 /**
- * 可缩放 / 可平移的单页 PDF。倍数由外部统一持有，因此换页后仍是同一放大比例。
+ * 单页 PDF 的显示方式：**宽度铺满屏幕**，超出的部分上下滑动看。
+ *
+ * 这是照「按纸书排版阅读」的习惯做的：
+ *  - 页面已经按非白像素裁掉了四周空白，所以文字基本顶到屏幕左右边缘；
+ *  - 竖屏、横屏都以屏幕宽度定页面大小，横屏能一屏放下更多行，未显示的部分上下滑动；
+ *  - 双指 / 双击可以再放大（放大后可以左右滑动看两侧），倍数由外部统一持有，换页沿用。
  */
 @Composable
-private fun ZoomablePdfPage(
+private fun PdfPageScroll(
     bitmap: Bitmap,
     zoom: Float,
     onZoomChange: (Float) -> Unit,
     description: String
 ) {
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
     val currentZoom = rememberUpdatedState(zoom)
 
-    fun clamp(raw: Offset, z: Float): Offset {
-        val maxX = (viewSize.width * (z - 1f) / 2f).coerceAtLeast(0f)
-        val maxY = (viewSize.height * (z - 1f) / 2f).coerceAtLeast(0f)
-        return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
-    }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
+        val availW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val availH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val imageW = availW * zoom
+        val imageH = imageW * bitmap.height.toFloat() / bitmap.width.toFloat()
+        val needV = imageH > availH + 1f
+        val needH = imageW > availW + 1f
 
-    // 倍数变化时重新夹取平移量（缩回 1 倍即居中）
-    LaunchedEffect(zoom) { offset = clamp(offset, zoom) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clipToBounds()
-            .onSizeChanged { viewSize = it }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { tap ->
-                        val z = currentZoom.value
-                        if (z > 1.05f) {
-                            onZoomChange(1f)
-                            offset = Offset.Zero
-                        } else {
-                            // 双击把落点放大到屏幕中心附近
-                            val center = Offset(viewSize.width / 2f, viewSize.height / 2f)
-                            val next = 2.2f
-                            onZoomChange(next)
-                            offset = clamp((center - tap) * next, next)
-                        }
-                    }
-                )
-            }
-            // 双指缩放 / 双指拖动平移：单指横向手势全部让给翻页
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.count { it.pressed }
-                        if (pressed > 1) {
-                            val z = currentZoom.value
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            if (zoomChange != 1f || panChange != Offset.Zero) {
-                                val next = (z * zoomChange).coerceIn(1f, 4f)
-                                if (next != z) onZoomChange(next)
-                                offset = clamp(offset + panChange, next)
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = description,
-            contentScale = ContentScale.Fit,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
-                    translationX = offset.x
-                    translationY = offset.y
+                // 高出的部分上下滑动阅读；放大后两侧也能左右滑动
+                .then(if (needV) Modifier.verticalScroll(vScroll) else Modifier)
+                .then(if (needH) Modifier.horizontalScroll(hScroll) else Modifier)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            onZoomChange(if (currentZoom.value > 1.05f) 1f else 2f)
+                        }
+                    )
                 }
-        )
+                // 双指缩放：单指手势留给滚动容器，不再自己算平移，避免和滚动打架
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } > 1) {
+                                val z = currentZoom.value
+                                val next = (z * event.calculateZoom()).coerceIn(1f, 4f)
+                                if (next != z) onZoomChange(next)
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                    }
+                },
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = description,
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.width(with(density) { imageW.toDp() })
+            )
+        }
     }
 }
 
@@ -726,7 +717,7 @@ private class PdfPageSource(private val path: String) {
 
     private var descriptor: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
-    private val cache = LinkedHashMap<Int, Bitmap>(CACHE_SIZE, 0.75f, true)
+    private val cache = LinkedHashMap<String, Bitmap>(CACHE_SIZE, 0.75f, true)
     private val aspects = HashMap<Int, Float>()
 
     val pageCount: Int get() = renderer?.pageCount ?: 0
@@ -770,30 +761,98 @@ private class PdfPageSource(private val path: String) {
 
     @Synchronized
     fun render(index: Int, width: Int): Bitmap? {
-        cache[index]?.let { return it }
         val engine = renderer ?: return null
         if (index < 0 || index >= engine.pageCount || width <= 0) return null
 
         val aspect = pageAspect(index) ?: 1.414f
-        // 位图内存上限：约 8M 像素（32MB）。超了先降分辨率，还失败就放弃，绝不把 App 拖崩。
-        val maxPixels = 8_000_000f
+        // 位图内存上限：约 6M 像素（24MB）。超了先降分辨率，还失败就放弃，绝不把 App 拖崩。
+        val maxPixels = 6_000_000f
         var w = minOf(width.toFloat(), kotlin.math.sqrt(maxPixels / aspect), 4096f / aspect)
             .toInt().coerceAtLeast(240)
 
+        // 缓存按「页码 + 渲染宽度」记：横竖屏切换后宽度变了，旧的不能复用
+        val key = "$index:$w"
+        cache[key]?.let { return it }
+
         repeat(3) {
-            val bitmap = renderAt(index, w)
-            if (bitmap != null) {
+            val raw = renderAt(index, w)
+            if (raw != null) {
+                // 裁掉页面四周的白边，让文字顶到屏幕边缘（不裁的话横屏会有大片空白）
+                val cropped = cropMargin(raw)
+                if (cropped !== raw) raw.recycle()
                 while (cache.size >= CACHE_SIZE) {
                     val eldestKey = cache.keys.firstOrNull() ?: break
                     cache.remove(eldestKey)
                 }
-                cache[index] = bitmap
-                return bitmap
+                cache[key] = cropped
+                return cropped
             }
             w = (w * 2 / 3)
             if (w < 240) return null
         }
         return null
+    }
+
+    /**
+     * 按「非白像素包围盒」裁掉四周空白。
+     *
+     * 阈值取 246：扫描件的浅灰噪点不会被当成内容，但正文、细线、页码都能识别出来。
+     * 留一点点 padding 防止边缘笔画被切。裁得太狠（超过整页的 3/4 都没内容）说明判断错了，
+     * 这种页原样返回，宁可留白也不切掉正文。
+     */
+    private fun cropMargin(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= 8 || h <= 8) return src
+
+        val threshold = 246
+        val row = IntArray(w)
+        var top = -1
+        var bottom = -1
+        var left = w
+        var right = -1
+        for (y in 0 until h) {
+            src.getPixels(row, 0, w, 0, y, w, 1)
+            var hasContent = false
+            for (x in 0 until w) {
+                val p = row[x]
+                val r = (p shr 16) and 0xFF
+                val alpha = (p ushr 24) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                // alpha 低的透明区域也算空白
+                if (alpha > 16 && (r < threshold || g < threshold || b < threshold)) {
+                    hasContent = true
+                    if (x < left) left = x
+                    if (x > right) right = x
+                }
+            }
+            if (hasContent) {
+                if (top < 0) top = y
+                bottom = y
+            }
+        }
+
+        if (top < 0 || right < left) return src
+
+        val pad = maxOf(2, (w * 0.005f).toInt())
+        val nl = (left - pad).coerceAtLeast(0)
+        val nr = (right + pad).coerceAtMost(w - 1)
+        val nt = (top - pad).coerceAtLeast(0)
+        val nb = (bottom + pad).coerceAtMost(h - 1)
+        val cw = nr - nl + 1
+        val ch = nb - nt + 1
+
+        if (cw == w && ch == h) return src
+        if (cw < w / 3 || ch < h / 3) return src
+
+        return try {
+            Bitmap.createBitmap(src, nl, nt, cw, ch)
+        } catch (e: Exception) {
+            src
+        } catch (e: OutOfMemoryError) {
+            src
+        }
     }
 
     @Synchronized
