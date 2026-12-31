@@ -167,7 +167,10 @@ object PdfOcrConverter {
     // ---------- 3. 生成 EPUB ----------
 
     private fun writeEpub(outFile: File, bookTitle: String, pages: List<OcrPage>) {
-        val files = ArrayList<Pair<String, String>>() // 文件名 to 章节标题
+        // 先把整本按「章节 → 段落」重新组织：跨页的同一段在这里接起来，
+        // 再按字数切成若干个 xhtml 文件（不再一页一个文件，否则每页边界都强制断段）。
+        val chapters = buildChapters(pages)
+        val chunks = buildChunks(chapters)
 
         ZipOutputStream(outFile.outputStream().buffered()).use { zip ->
             // mimetype 必须是第一个条目且不压缩，这是 EPUB 规范的硬要求
@@ -185,25 +188,138 @@ object PdfOcrConverter {
             zip.write(CONTAINER_XML.toByteArray(Charsets.UTF_8))
             zip.closeEntry()
 
-            pages.forEachIndexed { index, page ->
-                val fileName = String.format(Locale.US, "page_%04d.xhtml", index + 1)
-                // 没有识别出章节标题的页，不要再编一个「第 N 页」当标题：
-                // 那会被写成正文里的 <h1>，读起来每翻一页就冒出一行页码。
-                val chapterTitle = guessChapterTitle(page)
-                files.add(fileName to (chapterTitle ?: ""))
-                zip.putNextEntry(ZipEntry("OEBPS/$fileName"))
-                zip.write(pageXhtml(chapterTitle, page.text).toByteArray(Charsets.UTF_8))
+            chunks.forEach { chunk ->
+                zip.putNextEntry(ZipEntry("OEBPS/${chunk.fileName}"))
+                zip.write(pageXhtml(chunk, bookTitle).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
 
             zip.putNextEntry(ZipEntry("OEBPS/nav.xhtml"))
-            zip.write(navXhtml(bookTitle, files).toByteArray(Charsets.UTF_8))
+            zip.write(navXhtml(chunks, bookTitle).toByteArray(Charsets.UTF_8))
             zip.closeEntry()
 
             zip.putNextEntry(ZipEntry("OEBPS/content.opf"))
-            zip.write(opf(bookTitle, files).toByteArray(Charsets.UTF_8))
+            zip.write(opf(bookTitle, chunks).toByteArray(Charsets.UTF_8))
             zip.closeEntry()
         }
+    }
+
+    /** 一章（或一整本没有章节标题时的「无标题」段）的段落集合 */
+    private class ChapterBlock(val title: String?, val paragraphs: List<String>)
+
+    /** 写到 EPUB 里的一个 xhtml 文件 */
+    private class Chunk(
+        val fileName: String,
+        val heading: String?,
+        val paragraphs: List<String>,
+        val withHeading: Boolean
+    )
+
+    /**
+     * 逐页文字 → 章节 + 段落。
+     *
+     * 两件事：
+     * 1. 把和章节标题重复的首段去掉（标题已经单独写成 h1 了，正文不必再说一遍）；
+     * 2. **跨页续段拼接**：上一页最后一段没有句末标点，就说明这段被翻页切开了，
+     *    直接接上这一页开头，不再另起一段（断行就是这么来的）。
+     */
+    private fun buildChapters(pages: List<OcrPage>): List<ChapterBlock> {
+        val chapters = ArrayList<ChapterBlock>()
+        var currentTitle: String? = null
+        var currentParas = ArrayList<String>()
+
+        fun close() {
+            if (currentParas.isNotEmpty() || currentTitle != null) {
+                chapters.add(ChapterBlock(currentTitle, currentParas))
+            }
+            currentParas = ArrayList()
+        }
+
+        pages.forEach { page ->
+            val title = guessChapterTitle(page)
+            val blocks = page.text.split(Regex("\\n{2,}"))
+                .map { it.trim().replace(Regex("\\n+"), " ") }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+
+            if (title != null && blocks.isNotEmpty()) {
+                val first = blocks.first()
+                if (first.startsWith(title)) {
+                    val rest = first.removePrefix(title).trim()
+                    blocks.removeAt(0)
+                    if (rest.isNotEmpty()) blocks.add(0, rest)
+                }
+            }
+
+            if (title != null) {
+                close()                 // 上一章收尾
+                currentTitle = title    // 开新的一章
+            }
+
+            blocks.forEachIndexed { index, block ->
+                val last = currentParas.lastOrNull()
+                if (index == 0 && last != null && last.length >= 8 && !endsParagraph(last)) {
+                    // 这段是上一页没写完的，接着写
+                    currentParas[currentParas.lastIndex] = last + block
+                } else {
+                    currentParas.add(block)
+                }
+            }
+        }
+        close()
+        return chapters
+    }
+
+    /** 段落是否已经写完（有句末标点 / 结尾是右引号右括号） */
+    private fun endsParagraph(text: String): Boolean {
+        val t = text.trimEnd()
+        if (t.isEmpty()) return true
+        val last = t.last()
+        // 句号、问号、叹号、省略号、右引号右括号、句点：这句说完了
+        if (last in "。！？!?….…”’」』）)》】") return true
+        // 结尾是数字（年份、编号、页码）基本也到头了
+        if (last.isDigit()) return true
+        // 结尾是拉丁字母：英文句子可能被页切开，当作没说完
+        if (last in 'a'..'z' || last in 'A'..'Z') return false
+        // 逗号、顿号、分号、冒号……都是话没说完
+        return false
+    }
+
+    /** 按字数把章节切成文件；目录只认每章的第一个文件 */
+    private fun buildChunks(chapters: List<ChapterBlock>): List<Chunk> {
+        val chunks = ArrayList<Chunk>()
+        var seq = 0
+        chapters.forEach { chapter ->
+            var buffer = ArrayList<String>()
+            var size = 0
+            var first = true
+
+            fun flush() {
+                seq += 1
+                chunks.add(
+                    Chunk(
+                        fileName = String.format(Locale.US, "chapter_%04d.xhtml", seq),
+                        heading = chapter.title,
+                        paragraphs = buffer.toList(),
+                        withHeading = first && chapter.title != null
+                    )
+                )
+                buffer = ArrayList()
+                size = 0
+                first = false
+            }
+
+            chapter.paragraphs.forEach { p ->
+                buffer.add(p)
+                size += p.length
+                if (size >= MAX_CHUNK_CHARS) flush()
+            }
+            if (buffer.isNotEmpty() || first) flush()
+        }
+        if (chunks.isEmpty()) {
+            chunks.add(Chunk("chapter_0001.xhtml", null, emptyList(), false))
+        }
+        return chunks
     }
 
     private fun guessChapterTitle(page: OcrPage): String? {
@@ -213,10 +329,8 @@ object PdfOcrConverter {
         return if (HEADING_REGEX.containsMatchIn(firstLine)) firstLine else null
     }
 
-    private fun pageXhtml(chapterTitle: String?, text: String): String {
-        val paragraphs = text.split(Regex("\\n{2,}"))
-            .map { it.trim().replace(Regex("\\n+"), " ") }
-            .filter { it.isNotEmpty() }
+    private fun pageXhtml(chunk: Chunk, bookTitle: String): String {
+        val paragraphs = chunk.paragraphs
 
         // 段与段之间只用 <br/> 单换行，不再每段包一个 <p>：
         // <p> 在解析回纯文本时会前后各留一个空行，段距就变成两倍行距了。
@@ -228,34 +342,44 @@ object PdfOcrConverter {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
             append("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n")
             append("<meta charset=\"utf-8\"/>\n")
-            append("<title>${escape(chapterTitle ?: "正文")}</title>\n")
+            append("<title>${escape(bookTitle)}</title>\n")
             append("<style>\n")
             append("body{line-height:1.6;margin:0 0.8em;}\n")
             append("h1{font-size:1.15em;margin:0.9em 0 0.5em;text-align:center;}\n")
             append("p{margin:0;line-height:1.6;}\n")
             append("</style>\n")
             append("</head>\n<body>\n")
-            if (!chapterTitle.isNullOrBlank()) append("<h1>${escape(chapterTitle)}</h1>\n")
+            if (chunk.withHeading && !chunk.heading.isNullOrBlank()) {
+                append("<h1>${escape(chunk.heading)}</h1>\n")
+            }
             append("<p>").append(body).append("</p>\n")
             append("</body>\n</html>")
         }
     }
 
-    private fun navXhtml(bookTitle: String, files: List<Pair<String, String>>): String = buildString {
-        // 目录只收真正识别到章节标题的页；一页一个「第 N 页」的目录等于把页码又抄了一遍
-        val titled = files.filter { it.second.isNotBlank() }
-        val entries = if (titled.isNotEmpty()) titled else listOf((files.first().first) to "正文")
+    private fun navXhtml(
+        chunks: List<Chunk>,
+        bookTitle: String
+    ): String = buildString {
+        // 目录只收真正的章节标题；整本都没标题时，用书名当唯一一条，
+        // 不要造「正文」「第 N 页」这种假章节名——那会直接显示在阅读界面的标题位上
+        val entries = ArrayList<Pair<String, String>>()
+        chunks.filter { it.withHeading && !it.heading.isNullOrBlank() }
+            .forEach { entries.add(it.fileName to it.heading!!) }
+        if (entries.isEmpty()) {
+            entries.add(chunks.first().fileName to bookTitle)
+        }
         append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
         append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n")
         append("<head><title>目录</title></head>\n<body>\n")
         append("<nav epub:type=\"toc\" id=\"toc\"><h1>目录</h1><ol>\n")
-        entries.forEach { (file, chapterTitle) ->
-            append("<li><a href=\"$file\">${escape(chapterTitle)}</a></li>\n")
+        entries.forEach { (file, title) ->
+            append("<li><a href=\"$file\">${escape(title)}</a></li>\n")
         }
         append("</ol></nav>\n</body>\n</html>")
     }
 
-    private fun opf(bookTitle: String, files: List<Pair<String, String>>): String = buildString {
+    private fun opf(bookTitle: String, chunks: List<Chunk>): String = buildString {
         append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
         append("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"bookid\">\n")
         append("<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n")
@@ -265,11 +389,11 @@ object PdfOcrConverter {
         append("<dc:description>由 LiRead OCR 从 PDF 转换生成</dc:description>\n")
         append("</metadata>\n<manifest>\n")
         append("<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n")
-        files.forEachIndexed { index, pair ->
-            append("<item id=\"p$index\" href=\"${pair.first}\" media-type=\"application/xhtml+xml\"/>\n")
+        chunks.forEachIndexed { index, chunk ->
+            append("<item id=\"p$index\" href=\"${chunk.fileName}\" media-type=\"application/xhtml+xml\"/>\n")
         }
         append("</manifest>\n<spine>\n")
-        files.indices.forEach { append("<itemref idref=\"p$it\"/>\n") }
+        chunks.indices.forEach { append("<itemref idref=\"p$it\"/>\n") }
         append("</spine>\n</package>")
     }
 
@@ -278,6 +402,9 @@ object PdfOcrConverter {
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
+
+    /** 单个 xhtml 文件放多少字就切下一个，避免一章太大的书解析吃内存 */
+    private const val MAX_CHUNK_CHARS = 20000
 
     private const val CONTAINER_XML = """<?xml version="1.0" encoding="utf-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
