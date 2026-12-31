@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: liread-api
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: render-api
+    buildCommand: echo "no build needed"
+    startCommand: node index.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: CF_ACCOUNT_ID
+        value: 74bb8eee296a3dc2fe263f190b666292
+      - key: CF_D1_ID
+        value: 188a34dd-2684-4550-b14b-9ba6ff37620c
+      - key: CF_API_TOKEN
+        sync: false
+      - key: TOKEN_SECRET
+        generateValue: true
