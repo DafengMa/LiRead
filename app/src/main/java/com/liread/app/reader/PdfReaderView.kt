@@ -29,6 +29,8 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +91,7 @@ import com.liread.app.data.Graph
 import com.liread.app.ui.LiReadGreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -193,9 +197,42 @@ fun PdfReaderView(
         pageCount = { pageCount }
     )
 
+    // 横屏：把整本书的页面竖着摞成一叠连续滚动，前一页读完自然接上下一页，不用手动翻
+    // 竖屏：仍是一页一翻（左右滑动翻页，页内上下滑动看整页）
+    val configuration = LocalConfiguration.current
+    val continuous = configuration.screenWidthDp > configuration.screenHeightDp
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = startPage)
+
+    val currentPage: Int =
+        if (continuous) listState.firstVisibleItemIndex.coerceIn(0, pageCount - 1)
+        else pagerState.currentPage
+
+    suspend fun goToPage(index: Int) {
+        val target = index.coerceIn(0, pageCount - 1)
+        if (continuous) listState.animateScrollToItem(target) else pagerState.animateScrollToPage(target)
+    }
+
+    // 横竖屏切换时，把另一套滚动容器对齐到同一页
+    var layoutReady by remember { mutableStateOf(false) }
+    LaunchedEffect(continuous) {
+        if (layoutReady) {
+            if (continuous) {
+                listState.scrollToItem(pagerState.currentPage)
+            } else {
+                pagerState.scrollToPage(listState.firstVisibleItemIndex.coerceIn(0, pageCount - 1))
+            }
+        }
+        layoutReady = true
+    }
+
     // 翻页即记住读到第几页
-    LaunchedEffect(pagerState, pageCount) {
-        snapshotFlow { pagerState.currentPage }.collect { page ->
+    LaunchedEffect(continuous, pageCount) {
+        val pages = if (continuous) {
+            snapshotFlow { listState.firstVisibleItemIndex }
+        } else {
+            snapshotFlow { pagerState.currentPage }
+        }
+        pages.distinctUntilChanged().collect { page ->
             val progress = ((page + 1).toFloat() / pageCount).coerceIn(0f, 1f)
             Graph.repo.saveProgress(book.id, page, progress)
         }
@@ -233,7 +270,7 @@ fun PdfReaderView(
                 },
                 onFinish = {
                     if (autoRead && index + 1 < pageCount) {
-                        scope.launch { pagerState.scrollToPage(index + 1) }
+                        scope.launch { goToPage(index + 1) }
                     } else if (autoRead) {
                         autoRead = false
                         spokenText = "已经读完整本了"
@@ -244,8 +281,8 @@ fun PdfReaderView(
     }
 
     // 自动翻页或手动翻页后，接着读新的一页
-    LaunchedEffect(pagerState.currentPage) {
-        if (autoRead && pagerState.currentPage != speakIndex) readPage(pagerState.currentPage)
+    LaunchedEffect(currentPage) {
+        if (autoRead && currentPage != speakIndex) readPage(currentPage)
     }
 
     LaunchedEffect(rate) {
@@ -309,8 +346,12 @@ fun PdfReaderView(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    if (zoom > 1.02f) "已放大 · 拖上下左右看，翻页用下方箭头"
-                    else "PDF 原版 · 共 $pageCount 页 · 上下滑动看整页，双击放大",
+                    when {
+                        continuous && zoom > 1.02f -> "横屏连续阅读 · 已放大，可左右拖动看两侧"
+                        continuous -> "横屏连续阅读 · 上下滑动，页尾直接接下页"
+                        zoom > 1.02f -> "已放大 · 拖上下左右看，翻页用下方箭头"
+                        else -> "PDF 原版 · 共 $pageCount 页 · 上下滑动看整页，双击放大"
+                    },
                     fontSize = 11.sp,
                     color = Color(0xFF8B978B),
                     maxLines = 2
@@ -335,7 +376,7 @@ fun PdfReaderView(
                     ttsPanel = !ttsPanel
                     if (ttsPanel && !autoRead) {
                         autoRead = true
-                        readPage(pagerState.currentPage)
+                        readPage(currentPage)
                     }
                 },
                 modifier = Modifier.size(36.dp)
@@ -367,50 +408,74 @@ fun PdfReaderView(
         }
 
         // ---------- 页面 ----------
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            beyondBoundsPageCount = 1,
-            // 未放大时左右滑动翻页；放大后左右滑动留给横向滚动，翻页改用底部箭头/进度条
-            userScrollEnabled = zoom <= 1.02f,
-            key = { it }
-        ) { index ->
-            Box(modifier = Modifier.fillMaxSize().background(Color(0xFFF1F2EE))) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val widthPx = constraints.maxWidth
-                    // 放大时按更高分辨率渲染，避免糊
-                    val quality = when {
-                        zoom <= 1.3f -> 1f
-                        zoom <= 2.2f -> 2f
-                        else -> 3f
-                    }
-                    // 页面按「屏幕宽度」渲染：横屏竖屏都让文字铺满宽度
-                    val aspect = source.pageAspect(index) ?: 1.414f
-                    val maxPixels = 6_000_000f
-                    val byPixels = kotlin.math.sqrt(maxPixels / aspect)
-                    val byLongSide = 4096f / aspect
-                    val targetWidth = minOf(widthPx.toFloat() * quality, byPixels, byLongSide)
-                        .toInt().coerceAtLeast(240)
-                    val bitmap by produceState<Bitmap?>(initialValue = null, index, targetWidth) {
-                        value = withContext(Dispatchers.IO) {
-                            source.render(index, targetWidth)
+        if (continuous) {
+            // 横屏：整本书竖着连续滚动，读到页尾自然接下页
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFFF1F2EE)),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(count = pageCount, key = { it }) { index ->
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val bitmap = rememberPdfPageBitmap(source, index, zoom, constraints.maxWidth)
+                        if (bitmap != null) {
+                            PdfColumnPage(
+                                bitmap = bitmap,
+                                zoom = zoom,
+                                onZoomChange = setZoom,
+                                description = "第 ${index + 1} 页"
+                            )
+                        } else {
+                            // 还没渲染好时先按页面原始比例占位，尽量少出现「撑高又回缩」的跳动
+                            val density = LocalDensity.current
+                            val estimateAspect = source.pageAspect(index) ?: 1.414f
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(
+                                        with(density) {
+                                            (constraints.maxWidth * estimateAspect).toDp()
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = LiReadGreen,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
-                    val page = bitmap
-                    if (page != null) {
-                        PdfPageScroll(
-                            bitmap = page,
-                            zoom = zoom,
-                            onZoomChange = setZoom,
-                            description = "第 ${index + 1} 页"
-                        )
-                    } else {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(
-                                color = LiReadGreen,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(24.dp)
+                }
+            }
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                beyondBoundsPageCount = 1,
+                // 未放大时左右滑动翻页；放大后左右滑动留给横向滚动，翻页改用底部箭头/进度条
+                userScrollEnabled = zoom <= 1.02f,
+                key = { it }
+            ) { index ->
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFFF1F2EE))) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val bitmap = rememberPdfPageBitmap(source, index, zoom, constraints.maxWidth)
+                        if (bitmap != null) {
+                            PdfPageScroll(
+                                bitmap = bitmap,
+                                zoom = zoom,
+                                onZoomChange = setZoom,
+                                description = "第 ${index + 1} 页"
                             )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    color = LiReadGreen,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -434,7 +499,7 @@ fun PdfReaderView(
                                 spokenText = "已暂停"
                             } else {
                                 autoRead = true
-                                readPage(pagerState.currentPage)
+                                readPage(currentPage)
                             }
                         },
                         modifier = Modifier.size(38.dp)
@@ -525,7 +590,7 @@ fun PdfReaderView(
 
         // ---------- 底部：可拖动进度 + 页码 ----------
         var seekValue by remember { mutableStateOf<Float?>(null) }
-        val shownPage = (seekValue ?: (pagerState.currentPage + 1).toFloat()).coerceIn(1f, pageCount.toFloat())
+        val shownPage = (seekValue ?: (currentPage + 1).toFloat()).coerceIn(1f, pageCount.toFloat())
         Column(
             modifier = Modifier.fillMaxWidth().background(Color(0xFFFBFCF8))
                 .padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 6.dp)
@@ -536,7 +601,7 @@ fun PdfReaderView(
                 onValueChangeFinished = {
                     val target = ((seekValue ?: shownPage).roundToInt() - 1).coerceIn(0, pageCount - 1)
                     seekValue = null
-                    scope.launch { pagerState.scrollToPage(target) }
+                    scope.launch { goToPage(target) }
                 },
                 valueRange = 1f..pageCount.toFloat(),
                 modifier = Modifier.fillMaxWidth().height(26.dp),
@@ -562,15 +627,15 @@ fun PdfReaderView(
                 )
                 Spacer(Modifier.weight(1f))
                 IconButton(
-                    onClick = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0)) } },
-                    enabled = pagerState.currentPage > 0,
+                    onClick = { scope.launch { goToPage(currentPage - 1) } },
+                    enabled = currentPage > 0,
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一页", tint = Color(0xFF37402F))
                 }
                 IconButton(
-                    onClick = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(pageCount - 1)) } },
-                    enabled = pagerState.currentPage < pageCount - 1,
+                    onClick = { scope.launch { goToPage(currentPage + 1) } },
+                    enabled = currentPage < pageCount - 1,
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一页", tint = Color(0xFF37402F))
@@ -632,6 +697,74 @@ fun PdfReaderView(
                 TextButton(onClick = { converting = false }) { Text("后台继续", color = LiReadGreen) }
             }
         )
+    }
+}
+
+/**
+ * 按当前缩放倍数渲染某一页，宽度取屏幕宽度（放大时按倍数加分辨率，避免糊）。
+ */
+@Composable
+private fun rememberPdfPageBitmap(
+    source: PdfPageSource,
+    index: Int,
+    zoom: Float,
+    widthPx: Int
+): Bitmap? {
+    val quality = when {
+        zoom <= 1.3f -> 1f
+        zoom <= 2.2f -> 2f
+        else -> 3f
+    }
+    val aspect = source.pageAspect(index) ?: 1.414f
+    val maxPixels = 6_000_000f
+    val byPixels = kotlin.math.sqrt(maxPixels / aspect)
+    val byLongSide = 4096f / aspect
+    val targetWidth = minOf(widthPx.toFloat() * quality, byPixels, byLongSide)
+        .toInt().coerceAtLeast(240)
+    val bitmap by produceState<Bitmap?>(initialValue = null, index, targetWidth) {
+        value = withContext(Dispatchers.IO) {
+            source.render(index, targetWidth)
+        }
+    }
+    return bitmap
+}
+
+/**
+ * 横屏连续滚动里的一页：宽度铺满，高度按页面比例自然撑开，
+ * 这样上下滑动时前一页末尾直接接上后一页开头，不用手动翻页。
+ */
+@Composable
+private fun PdfColumnPage(
+    bitmap: Bitmap,
+    zoom: Float,
+    onZoomChange: (Float) -> Unit,
+    description: String
+) {
+    val density = LocalDensity.current
+    val currentZoom = rememberUpdatedState(zoom)
+    val hScroll = rememberScrollState()
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val imageWidth = with(density) { (widthPx * zoom).toDp() }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                // 放大后这一页可以左右拖动看两侧
+                .then(if (zoom > 1.02f) Modifier.horizontalScroll(hScroll) else Modifier)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = { onZoomChange(if (currentZoom.value > 1.05f) 1f else 2f) }
+                    )
+                }
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = description,
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.width(imageWidth)
+            )
+        }
     }
 }
 
