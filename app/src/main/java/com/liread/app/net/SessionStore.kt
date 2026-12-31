@@ -5,10 +5,16 @@ import android.content.Context
 /**
  * 账号与交流服务器的本地配置。
  *
- * 交流板块和注册/登录都依赖用户自己的服务器（源码在工程的 server 目录），
- * 所以这里不预置任何地址，第一次使用时由用户在「设置 → 书友交流」里填写。
+ * 交流板块默认连接官方服务器（[DEFAULT_SERVER]），开箱即用；
+ * 有自己部署需求的书友可以在「设置 → 书友交流」里改成自己的地址。
  */
 object SessionStore {
+
+    /**
+     * 官方交流服务器。挂在国内可直连的 Railway 上，数据存放在 Cloudflare D1。
+     * 换服务器时只改这一处。
+     */
+    const val DEFAULT_SERVER = "https://liread-api-production.up.railway.app"
 
     private const val PREF = "community"
     private const val KEY_SERVER = "server_url"
@@ -18,11 +24,20 @@ object SessionStore {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    fun server(context: Context): String = prefs(context).getString(KEY_SERVER, "").orEmpty()
+    /** 当前使用的服务器地址；用户没填过时回落到官方服务器。 */
+    fun server(context: Context): String {
+        val saved = prefs(context).getString(KEY_SERVER, "").orEmpty()
+        return if (saved.isBlank()) DEFAULT_SERVER else saved
+    }
 
     fun setServer(context: Context, url: String) {
         val normalized = normalize(url)
         prefs(context).edit().putString(KEY_SERVER, normalized).apply()
+    }
+
+    /** 恢复到官方服务器。 */
+    fun resetServer(context: Context) {
+        prefs(context).edit().remove(KEY_SERVER).apply()
     }
 
     fun normalize(url: String): String {
