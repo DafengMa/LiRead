@@ -1,33 +1,45 @@
 package com.liread.app.format
 
+import android.graphics.Rect
+
 /**
  * 去掉 PDF 里的「非正文」内容：页码、页眉、页脚。
  *
  * 用在两处：
- *  - OCR 转 EPUB 时，逐页识别完先把页码和页眉清掉，再拼成正文；
+ *  - OCR 转 EPUB 时，逐页识别完先清页码，再拼正文；
  *  - PDF 原版页朗读时，抽出来的文字同样先清一遍，免得一直念页码、书名。
  *
- * 判断规则有两类：
+ * 判断规则有三类：
  *  1. 形状规则：整行就是「12」「- 12 -」「第 12 页」「12 / 386」「Page 12 of 20」这种；
- *  2. 重复规则：同一行短文字在多数页面上重复出现（书眉通常是书名或章节名），
- *     跨页统计后整段删掉。第二条是页眉的主要判据。
+ *  2. 位置规则（只有 OCR 有行坐标时可用）：落在页面上下边缘 7% 内、且含数字的短行，
+ *     基本就是页码或页脚，直接丢掉——这条对付「页面上只有页码、没有重复页眉」的书最有效；
+ *  3. 重复规则：同一行短文字在多数页面上重复出现（书眉通常是书名或章节名），跨页统计后删掉。
  */
 object TextCleanup {
 
     private const val MAX_ARTIFACT_LENGTH = 40
 
+    /** 页面上下各 7% 视作页边，页码/页脚基本都在这里面 */
+    private const val EDGE_RATIO = 0.07f
+
+    // 页码周围常见的装饰字符
+    private const val P = "\\s\\-—–─·•.．,，、:：;；!！?？\\[\\]【】()（）<>《》\"'“”‘’…|/／"
+
     private val PAGE_NUMBER_PATTERNS = listOf(
-        // 纯数字，可能带破折号 / 圆点 / 方括号
-        Regex("^[\\s\\-—–—─·•.．\\[\\]【】()（）]*[0-9０-９]{1,4}[\\s\\-—–—─·•.．\\[\\]【】()（）]*$"),
-        // 第 12 页 / 第 12 页 共 386 页 / 第12页/共386页
+        // 纯数字，前后可以有任意装饰符：12、- 12 -、·12·、【12】、(12)、12.、12、
+        Regex("^[$P]*[0-9０-９]{1,4}[$P]*$"),
+        // 12 / 386、12-386、12—386
+        Regex("^[$P]{0,3}[0-9０-９]{1,4}\\s*[/／\\-—–]\\s*[0-9０-９]{1,4}[$P]{0,3}$"),
+        // 第 12 页 / 第 12 页 共 386 页 / 第12页/共386页 / 第十二页
         Regex(
-            "^\\s*第\\s*[0-9０-９一二三四五六七八九十百千零〇两]{1,6}\\s*页" +
-                "(\\s*[/／,，、]?\\s*共?\\s*[0-9０-９一二三四五六七八九十百千零〇两]{1,6}\\s*页)?\\s*$"
+            "^\\s*第\\s*[0-9０-９一二三四五六七八九十百千零〇两]{1,6}\\s*[页葉]" +
+                "(\\s*[/／,，、]?\\s*共?\\s*[0-9０-９一二三四五六七八九十百千零〇两]{1,6}\\s*[页葉])?\\s*$"
         ),
-        // 12 / 386、12-386
-        Regex("^\\s*[0-9０-９]{1,4}\\s*[/／\\-]\\s*[0-9０-９]{1,4}\\s*$"),
-        // Page 12 / Page 12 of 386
-        Regex("^\\s*page\\s*[0-9]{1,4}(\\s*(of|/)\\s*[0-9]{1,4})?\\s*$", RegexOption.IGNORE_CASE),
+        // Page 12 / Page 12 of 386 / p.12 / p12 / pg 12
+        Regex(
+            "^\\s*(page|pg|p)\\s*\\.?\\s*[0-9]{1,4}(\\s*(of|/)\\s*[0-9]{1,4})?\\s*$",
+            RegexOption.IGNORE_CASE
+        ),
         // 罗马数字页码 I、iv、XII
         Regex("^\\s*[ivxlcdmIVXLCDM]{1,6}\\s*$")
     )
@@ -37,6 +49,27 @@ object TextCleanup {
         val text = line.trim()
         if (text.isEmpty() || text.length > 24) return false
         return PAGE_NUMBER_PATTERNS.any { it.matches(text) }
+    }
+
+    /**
+     * 结合位置判断某一行是不是页码 / 页脚。
+     *
+     * @param box 该行在页面位图中的包围盒（ML Kit 给的），拿不到时传 null
+     * @param pageHeight 页面位图高度
+     */
+    fun isArtifactLine(text: String, box: Rect?, pageHeight: Int): Boolean {
+        if (isPageNumber(text)) return true
+        if (box == null || pageHeight <= 0) return false
+
+        val ratio = box.exactCenterY().toFloat() / pageHeight.toFloat()
+        val inEdgeBand = ratio < EDGE_RATIO || ratio > (1f - EDGE_RATIO)
+        if (!inEdgeBand) return false
+
+        // 页边上的短行，只要含数字就当页码/页脚处理（例如「3」「· 3 ·」「3 / 386」「第3页」）
+        val trimmed = text.trim()
+        if (trimmed.length > 24) return false
+        val digits = trimmed.count { it.isDigit() || it in '０'..'９' }
+        return digits > 0
     }
 
     /**
