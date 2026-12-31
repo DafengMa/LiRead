@@ -40,7 +40,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +59,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -146,6 +152,16 @@ fun PdfReaderView(
         zoomPrefs.edit().putFloat("zoom", value).apply()
     }
 
+    // ---------- AI 朗读：原版页是位图，没有文字对象，朗读文字取自 PDF 自己的文字层 ----------
+    val tts = remember { TtsController(context) }
+    val textSource = remember(book.filePath) { PdfTextSource(book.filePath) }
+    var ttsPanel by remember { mutableStateOf(false) }
+    var autoRead by remember { mutableStateOf(false) }
+    var rate by remember { mutableFloatStateOf(zoomPrefs.getFloat("tts_rate", 1f).coerceIn(0.5f, 2.5f)) }
+    var volume by remember { mutableFloatStateOf(zoomPrefs.getFloat("tts_volume", 1f).coerceIn(0f, 1f)) }
+    var spokenText by remember { mutableStateOf("") }
+    var noTextPage by remember { mutableStateOf(false) }
+
     if (pageCount <= 0) {
         Column(
             modifier = Modifier.fillMaxSize().padding(28.dp),
@@ -178,6 +194,68 @@ fun PdfReaderView(
         snapshotFlow { pagerState.currentPage }.collect { page ->
             val progress = ((page + 1).toFloat() / pageCount).coerceIn(0f, 1f)
             Graph.repo.saveProgress(book.id, page, progress)
+        }
+    }
+
+    // 朗读：读当前页的文字层内容，读完自动翻页接着读
+    var speakIndex by remember { mutableIntStateOf(-1) }
+
+    fun readPage(index: Int) {
+        speakIndex = index
+        scope.launch {
+            val text = withContext(Dispatchers.IO) { textSource.text(index) }
+            if (!autoRead) return@launch   // 取文字期间用户已经按了暂停
+            if (text.isBlank()) {
+                autoRead = false
+                noTextPage = true
+                spokenText = ""
+                tts.stop()
+                Toast.makeText(
+                    context,
+                    "这一页没有文字层（多半是扫描页），没法朗读；可以点「转成 EPUB」识别成文字版",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            noTextPage = false
+            spokenText = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(60).orEmpty()
+            tts.speak(
+                text,
+                onRange = { start, end ->
+                    val from = start.coerceIn(0, text.length)
+                    val to = end.coerceIn(from, text.length)
+                    val piece = text.substring(from, to).replace("\n", " ").trim()
+                    if (piece.isNotEmpty()) spokenText = piece
+                },
+                onFinish = {
+                    if (autoRead && index + 1 < pageCount) {
+                        scope.launch { pagerState.scrollToPage(index + 1) }
+                    } else if (autoRead) {
+                        autoRead = false
+                        spokenText = "已经读完整本了"
+                    }
+                }
+            )
+        }
+    }
+
+    // 自动翻页或手动翻页后，接着读新的一页
+    LaunchedEffect(pagerState.currentPage) {
+        if (autoRead && pagerState.currentPage != speakIndex) readPage(pagerState.currentPage)
+    }
+
+    LaunchedEffect(rate) {
+        tts.setRate(rate)
+        zoomPrefs.edit().putFloat("tts_rate", rate).apply()
+    }
+    LaunchedEffect(volume) {
+        tts.setVolume(volume)
+        zoomPrefs.edit().putFloat("tts_volume", volume).apply()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            tts.shutdown()
+            textSource.close()
         }
     }
 
@@ -243,6 +321,23 @@ fun PdfReaderView(
                 Spacer(Modifier.width(4.dp))
             }
             IconButton(
+                onClick = {
+                    ttsPanel = !ttsPanel
+                    if (ttsPanel && !autoRead) {
+                        autoRead = true
+                        readPage(pagerState.currentPage)
+                    }
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    Icons.Default.VolumeUp,
+                    contentDescription = "AI 朗读",
+                    tint = if (autoRead) LiReadGreen else Color(0xFF37402F),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(
                 onClick = { landscape = !landscape },
                 modifier = Modifier.size(36.dp)
             ) {
@@ -275,15 +370,25 @@ fun PdfReaderView(
                 contentAlignment = Alignment.Center
             ) {
                 val widthPx = constraints.maxWidth
+                val heightPx = constraints.maxHeight
                 // 放大时按更高分辨率渲染，避免糊
                 val quality = when {
                     zoom <= 1.3f -> 1f
                     zoom <= 2.2f -> 2f
                     else -> 3f
                 }
-                val bitmap by produceState<Bitmap?>(initialValue = null, index, widthPx, quality) {
+                // 只按「实际显示宽度」渲染：横屏时页面被高度限制，宽度不再等于屏幕宽度，
+                // 否则横屏 + 放大一次就会申请几百 MB 的位图，直接 OOM 崩溃。
+                val aspect = source.pageAspect(index) ?: 1.414f
+                val fitWidth = minOf(widthPx.toFloat(), heightPx / aspect)
+                val maxPixels = 8_000_000f
+                val byPixels = kotlin.math.sqrt(maxPixels / aspect)
+                val byLongSide = 4096f / aspect
+                val targetWidth = minOf(fitWidth * quality, byPixels, byLongSide)
+                    .toInt().coerceAtLeast(240)
+                val bitmap by produceState<Bitmap?>(initialValue = null, index, targetWidth) {
                     value = withContext(Dispatchers.IO) {
-                        source.render(index, (widthPx * quality).toInt())
+                        source.render(index, targetWidth)
                     }
                 }
                 val page = bitmap
@@ -296,6 +401,112 @@ fun PdfReaderView(
                     )
                 } else {
                     CircularProgressIndicator(color = LiReadGreen, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                }
+            }
+        }
+
+        // ---------- AI 朗读面板 ----------
+        if (ttsPanel) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF7FAF3))
+                    .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            if (autoRead) {
+                                autoRead = false
+                                tts.stop()
+                                spokenText = "已暂停"
+                            } else {
+                                autoRead = true
+                                readPage(pagerState.currentPage)
+                            }
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            if (autoRead) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (autoRead) "暂停朗读" else "开始朗读",
+                            tint = LiReadGreen
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (noTextPage) "本页没有文字层，无法朗读"
+                            else if (autoRead) "AI 朗读 · 第 ${(speakIndex + 1).coerceAtLeast(1)} 页 / 共 $pageCount 页"
+                            else "AI 朗读 · 已暂停",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (noTextPage) Color(0xFFC0392B) else Color(0xFF37402F)
+                        )
+                        Text(
+                            spokenText.ifBlank { "点播放键从当前页开始朗读，读完自动翻到下一页" },
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFF7C887C),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            autoRead = false
+                            tts.stop()
+                            spokenText = ""
+                            ttsPanel = false
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "关闭朗读面板",
+                            tint = Color(0xFF9AA79A),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("语速", fontSize = 11.sp, color = Color(0xFF8B978B), modifier = Modifier.width(28.dp))
+                    Slider(
+                        value = rate,
+                        onValueChange = { rate = it },
+                        valueRange = 0.5f..2.5f,
+                        modifier = Modifier.weight(1f).height(24.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = LiReadGreen,
+                            activeTrackColor = LiReadGreen,
+                            inactiveTrackColor = Color(0xFFE2E8DC)
+                        )
+                    )
+                    Text(
+                        "${String.format(Locale.US, "%.1f", rate)}×",
+                        fontSize = 11.sp,
+                        color = Color(0xFF37402F),
+                        modifier = Modifier.width(34.dp)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("音量", fontSize = 11.sp, color = Color(0xFF8B978B), modifier = Modifier.width(28.dp))
+                    Slider(
+                        value = volume,
+                        onValueChange = { volume = it },
+                        valueRange = 0f..1f,
+                        modifier = Modifier.weight(1f).height(24.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = LiReadGreen,
+                            activeTrackColor = LiReadGreen,
+                            inactiveTrackColor = Color(0xFFE2E8DC)
+                        )
+                    )
+                    Text(
+                        "${(volume * 100).roundToInt()}%",
+                        fontSize = 11.sp,
+                        color = Color(0xFF37402F),
+                        modifier = Modifier.width(34.dp)
+                    )
                 }
             }
         }
@@ -516,6 +727,7 @@ private class PdfPageSource(private val path: String) {
     private var descriptor: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
     private val cache = LinkedHashMap<Int, Bitmap>(CACHE_SIZE, 0.75f, true)
+    private val aspects = HashMap<Int, Float>()
 
     val pageCount: Int get() = renderer?.pageCount ?: 0
 
@@ -532,26 +744,22 @@ private class PdfPageSource(private val path: String) {
         }
     }
 
+    /** 页面高宽比（height / width）：横屏时用它算「能显示多宽」 */
     @Synchronized
-    fun render(index: Int, width: Int): Bitmap? {
-        cache[index]?.let { return it }
+    fun pageAspect(index: Int): Float? {
+        aspects[index]?.let { return it }
         val engine = renderer ?: return null
-        if (index < 0 || index >= engine.pageCount || width <= 0) return null
+        if (index < 0 || index >= engine.pageCount) return null
         return try {
             val page = engine.openPage(index)
             try {
-                val w = width.coerceAtLeast(240)
-                val h = (w * page.height.toFloat() / page.width.toFloat()).toInt().coerceAtLeast(1)
-                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                bitmap.eraseColor(AndroidColor.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                // 只保留最近几页，超出就丢掉引用（交给 GC，避免回收正在显示的位图）
-                while (cache.size >= CACHE_SIZE) {
-                    val eldestKey = cache.keys.firstOrNull() ?: break
-                    cache.remove(eldestKey)
+                val ratio = if (page.width > 0) {
+                    page.height.toFloat() / page.width.toFloat()
+                } else {
+                    1.414f
                 }
-                cache[index] = bitmap
-                bitmap
+                aspects[index] = ratio
+                ratio
             } finally {
                 page.close()
             }
@@ -561,8 +769,59 @@ private class PdfPageSource(private val path: String) {
     }
 
     @Synchronized
+    fun render(index: Int, width: Int): Bitmap? {
+        cache[index]?.let { return it }
+        val engine = renderer ?: return null
+        if (index < 0 || index >= engine.pageCount || width <= 0) return null
+
+        val aspect = pageAspect(index) ?: 1.414f
+        // 位图内存上限：约 8M 像素（32MB）。超了先降分辨率，还失败就放弃，绝不把 App 拖崩。
+        val maxPixels = 8_000_000f
+        var w = minOf(width.toFloat(), kotlin.math.sqrt(maxPixels / aspect), 4096f / aspect)
+            .toInt().coerceAtLeast(240)
+
+        repeat(3) {
+            val bitmap = renderAt(index, w)
+            if (bitmap != null) {
+                while (cache.size >= CACHE_SIZE) {
+                    val eldestKey = cache.keys.firstOrNull() ?: break
+                    cache.remove(eldestKey)
+                }
+                cache[index] = bitmap
+                return bitmap
+            }
+            w = (w * 2 / 3)
+            if (w < 240) return null
+        }
+        return null
+    }
+
+    @Synchronized
+    private fun renderAt(index: Int, width: Int): Bitmap? {
+        val engine = renderer ?: return null
+        return try {
+            val page = engine.openPage(index)
+            try {
+                val w = width.coerceAtLeast(240)
+                val h = (w * page.height.toFloat() / page.width.toFloat()).toInt().coerceAtLeast(1)
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(AndroidColor.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            } finally {
+                page.close()
+            }
+        } catch (e: OutOfMemoryError) {
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    @Synchronized
     fun close() {
         cache.clear()
+        aspects.clear()
         runCatching { renderer?.close() }
         runCatching { descriptor?.close() }
         renderer = null

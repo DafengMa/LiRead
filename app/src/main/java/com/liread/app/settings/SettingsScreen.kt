@@ -326,7 +326,7 @@ private fun deviceSummary(): String = buildString {
     append("App：LiRead ").append(APP_VERSION)
 }
 
-private const val APP_VERSION = "1.5.0"
+private const val APP_VERSION = "1.6.0"
 
 private fun appVersion(): String = APP_VERSION
 

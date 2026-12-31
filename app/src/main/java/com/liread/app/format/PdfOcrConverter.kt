@@ -21,7 +21,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** OCR 出的一页文字 */
-data class OcrPage(val number: Int, val text: String)
+data class OcrPage(val number: Int, val text: String, val heading: String? = null)
 
 /**
  * PDF → EPUB（OCR）。
@@ -59,7 +59,7 @@ object PdfOcrConverter {
         targetDir.mkdirs()
 
         val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        val pages = ArrayList<OcrPage>()
+        val rawPages = ArrayList<Pair<Int, String>>()
         var totalPages = 0
 
         try {
@@ -80,9 +80,7 @@ object PdfOcrConverter {
                         } finally {
                             bitmap.recycle()
                         }
-                        if (text.isNotBlank()) {
-                            pages.add(OcrPage(index + 1, text))
-                        }
+                        rawPages.add((index + 1) to text)
                     }
                     onProgress(totalPages, totalPages)
                 } finally {
@@ -95,6 +93,15 @@ object PdfOcrConverter {
             throw e
         } catch (e: Exception) {
             throw IllegalStateException("PDF 渲染失败：${e.message ?: e.javaClass.simpleName}")
+        }
+
+        // 先去掉页码、页眉页脚（跨页重复的短行），再决定留哪些页
+        val headings = rawPages.associate { (number, text) ->
+            number to text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        }
+        val pages = TextCleanup.cleanPages(rawPages).map { page ->
+            val first = headings[page.number]
+            page.copy(heading = if (first != null && first.length <= 40 && HEADING_REGEX.containsMatchIn(first)) first else null)
         }
 
         if (pages.isEmpty()) {
@@ -189,6 +196,7 @@ object PdfOcrConverter {
     }
 
     private fun guessChapterTitle(page: OcrPage): String? {
+        page.heading?.let { return it }
         val firstLine = page.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: return null
         if (firstLine.length > 40) return null
         return if (HEADING_REGEX.containsMatchIn(firstLine)) firstLine else null
