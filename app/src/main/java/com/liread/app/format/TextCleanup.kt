@@ -51,6 +51,39 @@ object TextCleanup {
         return PAGE_NUMBER_PATTERNS.any { it.matches(text) }
     }
 
+    // 行内出现的页码片段：第 12 页 / 第12页 共386页 / 共 386 页 / Page 12 / 12/386
+    private val PAGE_TOKEN = Regex(
+        "(第\\s*[0-9０-９一二三四五六七八九十百千零〇两]{1,6}\\s*[页葉]" +
+            "(\\s*[/／,，、]?\\s*共?\\s*[0-9０-９]{1,6}\\s*[页葉])?" +
+            "|共\\s*[0-9０-９]{1,6}\\s*[页葉]" +
+            "|page\\s*\\.?\\s*[0-9]{1,4}(\\s*(of|/)\\s*[0-9]{1,4})?" +
+            "|[0-9]{1,4}\\s*[/／]\\s*[0-9]{1,4})",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * 整行是否属于页眉页脚类内容。
+     *
+     * 除了「整行就是页码」，还处理页码和书名/页脚挤在同一行的情况，
+     * 例如「第 12 页 · 某某文集」——OCR 常把页脚连成一行，只判断整行会漏。
+     * 条件是：页码片段出现在行首或行尾，且去掉页码后剩下的字很少（≤6 个字）。
+     */
+    fun isArtifactText(line: String): Boolean {
+        val text = line.trim()
+        if (text.isEmpty()) return false
+        if (isPageNumber(text)) return true
+        if (text.length > 30) return false
+
+        val matches = PAGE_TOKEN.findAll(text).toList()
+        if (matches.isEmpty()) return false
+        val covered = matches.sumOf { it.value.trim().length }
+        if (text.length - covered > 6) return false
+
+        val atStart = matches.first().range.first == 0
+        val atEnd = matches.last().range.last >= text.length - 4
+        return atStart || atEnd
+    }
+
     /**
      * 结合位置判断某一行是不是页码 / 页脚。
      *
@@ -58,7 +91,7 @@ object TextCleanup {
      * @param pageHeight 页面位图高度
      */
     fun isArtifactLine(text: String, box: Rect?, pageHeight: Int): Boolean {
-        if (isPageNumber(text)) return true
+        if (isArtifactText(text)) return true
         if (box == null || pageHeight <= 0) return false
 
         val ratio = box.exactCenterY().toFloat() / pageHeight.toFloat()
@@ -103,7 +136,7 @@ object TextCleanup {
                         // 连续空行只留一个
                         if (kept.isNotEmpty() && kept.last().isNotEmpty()) kept.add("")
                     }
-                    isPageNumber(line) -> Unit
+                    isArtifactText(line) -> Unit
                     normalize(line) in repeated -> Unit
                     else -> kept.add(line)
                 }
@@ -122,7 +155,7 @@ object TextCleanup {
             val line = raw.trim()
             if (line.isEmpty()) {
                 if (kept.isNotEmpty() && kept.last().isNotEmpty()) kept.add("")
-            } else if (!isPageNumber(line)) {
+            } else if (!isArtifactText(line)) {
                 kept.add(line)
             }
         }
