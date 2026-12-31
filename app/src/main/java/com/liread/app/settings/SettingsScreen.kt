@@ -155,7 +155,7 @@ fun SettingsScreen(
                 SectionTitle("书友交流与账号")
                 Text(
                     text = "「交流」是书友之间的短帖广场，帖子只保留 24 小时，到点由服务器自动清除。" +
-                        "账号和帖子都存放在你自己部署的服务器上（工程里的 server 目录），这里填它的地址。",
+                        "已内置官方服务器，装好就能注册、发帖，不用填任何地址。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
@@ -172,11 +172,11 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("交流服务器", style = MaterialTheme.typography.bodyLarge)
+                            Text("交流服务器")
                             Text(
-                                serverUrl.ifBlank { "还没有填写" },
+                                if (serverUrl == SessionStore.DEFAULT_SERVER) "官方服务器" else "自定义服务器",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (serverUrl.isBlank()) Color(0xFF9AA79A) else LiReadGreen
+                                color = LiReadGreen
                             )
                         }
                         TextButton(onClick = { serverEditing = true }) { Text("编辑") }
@@ -304,8 +304,8 @@ private fun ServerDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "填你部署 server/index.js 后的访问地址。局域网调试可写 http://内网IP:8080，" +
-                        "公网部署要写 https://你的域名。留空表示不使用交流功能。",
+                    "默认已填好官方服务器，不用改。留空保存即恢复官方服务器；" +
+                        "自建服务器可填 https://你的域名，局域网调试可写 http://内网IP:8080。",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
