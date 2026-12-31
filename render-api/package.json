@@ -1,0 +1,13 @@
+{
+  "name": "liread-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LiRead 书友交流服务（Render 版，数据存 Cloudflare D1）",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node index.js"
+  }
+}
