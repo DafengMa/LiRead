@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -466,6 +467,9 @@ fun PdfReaderView(
                                 bitmap = bitmap,
                                 zoom = zoom,
                                 onZoomChange = setZoom,
+                                onTurnPage = { delta ->
+                                    scope.launch { goToPage(pagerState.currentPage + delta) }
+                                },
                                 description = "第 ${index + 1} 页"
                             )
                         } else {
@@ -781,12 +785,15 @@ private fun PdfPageScroll(
     bitmap: Bitmap,
     zoom: Float,
     onZoomChange: (Float) -> Unit,
+    onTurnPage: (Int) -> Unit,
     description: String
 ) {
     val density = LocalDensity.current
     val vScroll = rememberScrollState()
     val hScroll = rememberScrollState()
     val currentZoom = rememberUpdatedState(zoom)
+    val turnThresholdPx = with(density) { 64.dp.toPx() }
+    var turnAccum by remember { mutableFloatStateOf(0f) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
         val availW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -809,6 +816,28 @@ private fun PdfPageScroll(
                         }
                     )
                 }
+                // 放大后左右滑动：先把当前页左右拖到头，再继续滑就翻到上一页 / 下一页
+                .pointerInput(zoom) {
+                    if (zoom <= 1.02f) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { turnAccum = 0f },
+                        onDragCancel = { turnAccum = 0f },
+                        onDragEnd = {
+                            if (turnAccum <= -turnThresholdPx) onTurnPage(1)
+                            else if (turnAccum >= turnThresholdPx) onTurnPage(-1)
+                            turnAccum = 0f
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val consumed = hScroll.dispatchRawDelta(dragAmount)
+                            if (consumed != 0f) {
+                                turnAccum = 0f          // 还在拖动页面内部，不算翻页手势
+                            } else {
+                                turnAccum += dragAmount // 已经拖到头了，攒够距离就翻页
+                            }
+                        }
+                    )
+                }
                 // 双指缩放：单指手势留给滚动容器，不再自己算平移，避免和滚动打架
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -820,6 +849,7 @@ private fun PdfPageScroll(
                                 val next = (z * event.calculateZoom()).coerceIn(1f, 4f)
                                 if (next != z) onZoomChange(next)
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                turnAccum = 0f
                             }
                             if (event.changes.none { it.pressed }) break
                         }
@@ -933,52 +963,91 @@ private class PdfPageSource(private val path: String) {
     }
 
     /**
-     * 按「非白像素包围盒」裁掉四周空白。
+     * 按「非背景像素包围盒」裁掉四周空白。
      *
-     * 阈值取 246：扫描件的浅灰噪点不会被当成内容，但正文、细线、页码都能识别出来。
-     * 留一点点 padding 防止边缘笔画被切。裁得太狠（超过整页的 3/4 都没内容）说明判断错了，
-     * 这种页原样返回，宁可留白也不切掉正文。
+     * 关键点是阈值不写死：先统计整页亮度直方图，取最亮的那个峰当纸张底色
+     * （扫描件常是偏灰的 240 左右），比底色暗 26 以上才算有字。
+     * 这样灰底扫描件也能裁；同时要求每一行/列至少有占页面千分之二比例的暗像素，
+     * 单个噪点、细小黑边不会被当成内容把裁剪框撑满。
+     *
+     * 裁得太狠（某一维只剩不到 1/3）说明判断错了，这种页原样返回，宁可留白也不切掉正文。
      */
     private fun cropMargin(src: Bitmap): Bitmap {
         val w = src.width
         val h = src.height
         if (w <= 8 || h <= 8) return src
 
-        val threshold = 246
         val row = IntArray(w)
-        var top = -1
-        var bottom = -1
-        var left = w
-        var right = -1
-        for (y in 0 until h) {
+
+        // ---- 1. 抽样估纸张底色 ----
+        val hist = IntArray(64)
+        var y = 0
+        while (y < h) {
             src.getPixels(row, 0, w, 0, y, w, 1)
-            var hasContent = false
-            for (x in 0 until w) {
+            var x = 0
+            while (x < w) {
                 val p = row[x]
-                val r = (p shr 16) and 0xFF
-                val alpha = (p ushr 24) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
-                // alpha 低的透明区域也算空白
-                if (alpha > 16 && (r < threshold || g < threshold || b < threshold)) {
-                    hasContent = true
-                    if (x < left) left = x
-                    if (x > right) right = x
-                }
+                val lum = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+                hist[(lum * 64 / 256).coerceIn(0, 63)]++
+                x += 3
             }
-            if (hasContent) {
-                if (top < 0) top = y
-                bottom = y
+            y += 3
+        }
+        var background = 255
+        for (i in 63 downTo 0) {
+            if (hist[i] > 0) {
+                background = (i * 4) + 2
+                break
             }
         }
+        val threshold = maxOf(90, background - 26)
 
-        if (top < 0 || right < left) return src
+        // ---- 2. 逐行逐列统计暗像素 ----
+        val rowCount = IntArray(h)
+        val colCount = IntArray(w)
+        for (yy in 0 until h) {
+            src.getPixels(row, 0, w, 0, yy, w, 1)
+            var count = 0
+            for (x in 0 until w) {
+                val p = row[x]
+                val alpha = (p ushr 24) and 0xFF
+                if (alpha <= 16) continue
+                val lum = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+                if (lum < threshold) {
+                    count++
+                    colCount[x]++
+                }
+            }
+            rowCount[yy] = count
+        }
 
-        val pad = maxOf(2, (w * 0.005f).toInt())
-        val nl = (left - pad).coerceAtLeast(0)
-        val nr = (right + pad).coerceAtMost(w - 1)
-        val nt = (top - pad).coerceAtLeast(0)
-        val nb = (bottom + pad).coerceAtMost(h - 1)
+        val minRow = maxOf(2, (w * 0.002f).toInt())
+        val minCol = maxOf(2, (h * 0.002f).toInt())
+
+        var top = -1
+        var bottom = -1
+        for (i in 0 until h) {
+            if (rowCount[i] >= minRow) {
+                if (top < 0) top = i
+                bottom = i
+            }
+        }
+        var left = -1
+        var right = -1
+        for (i in 0 until w) {
+            if (colCount[i] >= minCol) {
+                if (left < 0) left = i
+                right = i
+            }
+        }
+        if (top < 0 || left < 0) return src
+
+        val padX = maxOf(2, (w * 0.006f).toInt())
+        val padY = maxOf(2, (h * 0.006f).toInt())
+        val nl = (left - padX).coerceAtLeast(0)
+        val nr = (right + padX).coerceAtMost(w - 1)
+        val nt = (top - padY).coerceAtLeast(0)
+        val nb = (bottom + padY).coerceAtMost(h - 1)
         val cw = nr - nl + 1
         val ch = nb - nt + 1
 
