@@ -138,11 +138,20 @@ object PdfOcrConverter {
     private suspend fun recognize(recognizer: TextRecognizer, bitmap: Bitmap): String =
         suspendCancellableCoroutine { continuation ->
             val image = InputImage.fromBitmap(bitmap, 0)
+            val pageHeight = bitmap.height
             recognizer.process(image)
                 .addOnSuccessListener { result ->
                     val builder = StringBuilder()
-                    result.textBlocks.forEach { block ->
-                        val blockText = block.lines.joinToString("\n") { it.text }
+                    for (block in result.textBlocks) {
+                        // 先按行筛掉页码/页脚：ML Kit 给了每行的包围盒，落在页边且含数字的短行直接丢
+                        val lines = ArrayList<String>()
+                        for (line in block.lines) {
+                            val raw = line.text.trim()
+                            if (raw.isEmpty()) continue
+                            if (TextCleanup.isArtifactLine(raw, line.boundingBox, pageHeight)) continue
+                            lines.add(raw)
+                        }
+                        val blockText = lines.joinToString("\n")
                         if (blockText.isNotBlank()) {
                             if (builder.isNotEmpty()) builder.append("\n\n")
                             builder.append(blockText)
@@ -204,17 +213,28 @@ object PdfOcrConverter {
 
     private fun pageXhtml(chapterTitle: String, text: String): String {
         val paragraphs = text.split(Regex("\\n{2,}"))
-            .map { it.trim() }
+            .map { it.trim().replace(Regex("\\n+"), " ") }
             .filter { it.isNotEmpty() }
-            .joinToString("\n") { "<p>${escape(it.replace("\n", " "))}</p>" }
+
+        // 段与段之间只用 <br/> 单换行，不再每段包一个 <p>：
+        // <p> 在解析回纯文本时会前后各留一个空行，段距就变成两倍行距了。
+        // 每段开头加两个全角空格做缩进，中文版式更接近纸书，也不依赖阅读器支持 CSS。
+        // 注意这里不能写成 "<br/>\n"：<br/> 后面再跟一个换行字符，解析回纯文本时会变成两个换行 = 一个空行
+        val body = paragraphs.joinToString("<br/>") { "　　${escape(it)}" }
 
         return buildString {
             append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
             append("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n")
             append("<meta charset=\"utf-8\"/>\n")
-            append("<title>${escape(chapterTitle)}</title>\n</head>\n<body>\n")
+            append("<title>${escape(chapterTitle)}</title>\n")
+            append("<style>\n")
+            append("body{line-height:1.6;margin:0 0.8em;}\n")
+            append("h1{font-size:1.15em;margin:0.9em 0 0.5em;text-align:center;}\n")
+            append("p{margin:0;line-height:1.6;}\n")
+            append("</style>\n")
+            append("</head>\n<body>\n")
             append("<h1>${escape(chapterTitle)}</h1>\n")
-            append(paragraphs).append('\n')
+            append("<p>").append(body).append("</p>\n")
             append("</body>\n</html>")
         }
     }
